@@ -52,7 +52,7 @@ async def issue_key(db: AsyncSession, rag_id: str) -> tuple[ApiKey, str]:
 
 async def active_key(db: AsyncSession, rag_id: str) -> ApiKey | None:
     q = select(ApiKey).where(ApiKey.rag_id == rag_id, ApiKey.revoked_at.is_(None))
-    return (await db.execute(q)).scalars().first()
+    return (await db.execute(q)).scalars().one_or_none()  # >1 active is a bug: fail loudly
 
 
 async def revoke_keys(db: AsyncSession, rag_id: str) -> list[str]:
@@ -70,5 +70,8 @@ async def verify_embed_key(db: AsyncSession, raw: str) -> ApiKey | None:
     """Active key matching `raw`, or None (§14 handoff to Task 2; used by F-15)."""
     if not raw.startswith(KEY_PREFIX):
         return None
-    q = select(ApiKey).where(ApiKey.key_hash == _hash(raw), ApiKey.revoked_at.is_(None))
-    return (await db.execute(q)).scalars().first()
+    digest = _hash(raw)
+    q = select(ApiKey).where(ApiKey.key_hash == digest, ApiKey.revoked_at.is_(None))
+    key = (await db.execute(q)).scalars().first()
+    # §10: constant-time comparison on verify
+    return key if key and secrets.compare_digest(key.key_hash, digest) else None

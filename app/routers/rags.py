@@ -91,6 +91,9 @@ async def change_embedding(
     db: AsyncSession = Depends(get_session),
 ) -> EmbeddingRes:
     rag = await get_owned_rag(db, rag_id, user)
+    # Row lock: concurrent mode changes must not leave 0 or 2 active keys (§5.1). SQLite (tests)
+    # ignores FOR UPDATE, so this race is only visible on MySQL.
+    await db.refresh(rag, with_for_update=True)
     if rag.status != "draft":
         raise ApiError(400, "VALIDATION_ERROR", "초안 상태에서만 임베딩 방식을 바꿀 수 있어요")
     await _apply_embedding(db, rag, req)
