@@ -249,6 +249,28 @@ OBot의 RAG 관리에서 문서를 추가 · 교체 · 삭제하면 변경 PR이
 
 <br/>
 
+## Development
+
+OBot Server 개발 환경입니다. 규칙은 [`CLAUDE.md`](./CLAUDE.md), 동작 기준은 [`docs/spec.md`](./docs/spec.md)입니다.
+
+**준비물:** [uv](https://docs.astral.sh/uv/), [GitHub CLI](https://cli.github.com/), `jq` (Claude Code 훅용), Claude Code 플러그인 `/plugin install superpowers@claude-plugins-official`
+
+```bash
+uv sync                    # Python 3.12 + 개발 도구 설치
+uv run pytest -q
+uv run ruff check . && uv run ruff format --check .
+bash scripts/verify.sh     # 푸시 전 검사
+```
+
+**작업 흐름 (spec §15):** 기능 하나 = 브랜치 하나 = PR 하나
+
+```
+main에서 브랜치 (feat/t1-f05-documents, feat/t2-f02-login …) → 구현 · 테스트 → 커밋
+→ main pull → verify → 푸시 → PR (CI 실행) → 코드 리뷰 → 수정 → main pull → 머지
+```
+
+<br/>
+
 ## Contributing
 
 버그 제보와 기능 제안은 [Issues](https://github.com/team-Aing/Obot-Server/issues)로 남겨 주세요.
