@@ -11,7 +11,7 @@
 
 **OBot turns a user's documents into a RAG chatbot and delivers it as a Pull Request.**
 
-1. A user signs in with GitHub on the OBot web app.
+1. A user signs in with GitHub or DataGSM on the OBot web app.
 2. They upload documents (JSON / JSONL / CSV), pick an embedding mode, and pick a target repo/branch.
 3. OBot generates the RAG setup (chunking, index, config, prompt, router code) from a fixed template and opens a PR in the user's repo.
 4. The user merges, sets 1–2 keys in `.env`, deploys — and their service now exposes `/obot/...` chat endpoints.
@@ -69,7 +69,7 @@ Core principles:
 | Package manager | `uv` | proposed |
 | Background jobs | Async job runner for PR creation and document parsing (e.g. `arq` + Redis). Jobs must survive the browser closing. | proposed |
 | Templating | Jinja2 (template skeletons in §8.1) | proposed |
-| GitHub | GitHub OAuth App (login, `read:user`) + GitHub App (repo access) via `httpx` | proposed |
+| GitHub | **One GitHub App** for both login (user authorization) and repo access (installation), via `httpx` | proposed |
 | AI | Anthropic SDK, Claude Sonnet — fills template slots (§8) and drafts bot prompts. Uses **OBot's own** `ANTHROPIC_API_KEY` from the server `.env`, never the user's key. | proposed |
 | Embedding | OBot-hosted embedding model behind an OpenAI-compatible API (model: **TBD**) | TBD |
 | Tests | `pytest`, `pytest-asyncio`, `httpx.AsyncClient` | proposed |
@@ -92,18 +92,22 @@ Core principles:
 |---|---|
 | Anonymous | Landing page, login endpoints, `GET /obot/health` (generated code) |
 | `user` | Everything under their own account |
-| `admin` | `user` + `/admin/*` |
+| `admin` | `user` + `/admin/*`. Granted by server env `ADMIN_GITHUB_LOGINS` (comma-separated) on login; no API to grant admin. |
 | OBot key holder | `POST /embed/v1/embeddings` only (Bearer `OBOT_EMBED_KEY`) |
 
 ### 4.2 Authentication
 
-- **Login:** GitHub OAuth, scope `read:user` only (name + avatar). **No repo scope at login.**
+- **Login:** GitHub App **user authorization** (OAuth web flow of the same GitHub App). OBot reads only the user's id, login, name, and avatar at login. The user token cannot touch any repo until the user installs the App on that repo.
+  - Why one App instead of a separate OAuth App: listing "installations this user can access" (`GET /user/installations`) works only with a GitHub App user token. With a separate OAuth App, OBot could not tell which installations belong to which user.
+  - Store the user token encrypted (same scheme as embed keys) with its refresh token; use it only to list installations/repos. Use **installation tokens** for every write.
 - **Repo access:** separate **GitHub App** installation; the user chooses which repos to grant. Permissions are the **minimum needed to open a PR** (confirmed):
   - `contents: write` — required to create the head branch and commit files (a PR cannot exist without a pushed branch). Also used to read the repo for FastAPI detection.
   - `pull_requests: write` — open PRs and receive `pull_request` webhook events (merged/closed sync).
   - `metadata: read` — mandatory read-only permission GitHub grants every App (repo name, branch list).
   - Nothing else. The server must only ever push to branches starting with `obot/` and must never push to the base branch. Wider permissions may be added later.
-- **Session:** server-side session, delivered as an HttpOnly, Secure, SameSite cookie. `state` param required on OAuth to prevent CSRF.
+- **Session:** server-side session (stored in MySQL or Redis), delivered as an HttpOnly, Secure, `SameSite=Lax` cookie. `state` param required on OAuth.
+- **Same-site deployment:** serve OBot Web and this API under the same site (e.g. `obot.example.com` + `/api` via reverse proxy) so the cookie works without `SameSite=None`.
+- **CSRF:** every state-changing request (POST/PUT/PATCH/DELETE) must carry the header `X-OBot-CSRF` matching a token returned by `GET /users/me` (double-submit). Webhook and embedding endpoints are exempt (they use signatures/keys).
 - **First login:** create the account, set `is_new=true`, redirect to `/welcome`. Returning users → `/`.
 - **DataGSM login (MVP):** "Continue with DataGSM" is a second sign-in method (OAuth2 `code` + `state`, same flow as GitHub). DataGSM client id/secret and endpoint URLs come from server env (`DATAGSM_CLIENT_ID`, `DATAGSM_CLIENT_SECRET`, `DATAGSM_AUTH_URL`, `DATAGSM_TOKEN_URL`, `DATAGSM_USERINFO_URL`). Exact DataGSM endpoints and profile fields: check DataGSM's docs before implementing.
 - **Account identities:** one OBot account can hold a GitHub identity, a DataGSM identity, or both.
@@ -159,7 +163,11 @@ PR progress steps (in order, `total = 4`):
 
 **Embedding mode:** `obot` | `user`.
 
-PR/bot/RAG statuses must be kept in sync with GitHub (merged/closed). Mechanism (webhook vs polling) — **use GitHub App webhooks** (`pull_request` events) as the default.
+PR/bot/RAG statuses are kept in sync with GitHub through GitHub App webhooks (`pull_request` events, `POST /github/webhook`).
+- **merged** → PR `merged`; RAG `merged` (or `changes_pending` if more changes are waiting); included bots `merged`; clear `changed` flags on included documents.
+- **closed without merge** → PR `closed`. The RAG goes back to `draft` if it was never merged, otherwise to `changes_pending`; included bots go back to `draft` / `modified`. Nothing is deleted on OBot.
+- **One OBot PR per RAG at a time.** If this RAG already has an OBot PR in `creating` → 409. If it has one in `open`, a new `update` or `bot` request **pushes a new commit to that PR's branch** instead of opening another PR (same `pr_id`, status goes `open` → `creating` → `open`).
+- **Bot PRs require a merged RAG.** Before the RAG's first merge, bots ride along with the RAG's PR (F-12); `type: bot` returns 400 until then.
 
 ### 5.3 Naming & slug rules
 
@@ -169,7 +177,7 @@ PR/bot/RAG statuses must be kept in sync with GitHub (merged/closed). Mechanism 
 | Document | Korean allowed, editable anytime | `slug` from the **first uploaded filename** (e.g. `products.csv` → `products`). **Never changes**, even on replace/rename. |
 | Bot | Korean allowed | `slug` auto-suggested from name, user-editable (e.g. `쇼핑 도우미` → `shopping`) |
 
-- Slug charset: `^[a-z0-9]+(-[a-z0-9]+)*$`. Normalize: lowercase, strip extension, non-alnum → `-`, collapse/trim hyphens. If empty after normalization, fall back to `doc-{n}`.
+- Slug charset: `^[a-z0-9]+(-[a-z0-9]+)*$`. Normalize: strip extension, **romanize Korean** (same rule as branches, e.g. `상품목록.csv` → `sangpummongnok`), lowercase, non-alnum → `-`, collapse/trim hyphens. If still empty, fall back to `doc-{n}`.
 - Romanization of Korean for branch names: Revised Romanization of Korean.
 - **Slug source (confirmed):** document slug comes from the filename, not the document name. (The "add document" dialog copy should be updated to say the filename is used in the API URL.)
 - **Slug uniqueness — per target repo.** All chat routes in one user service share one namespace, so two documents (even from different RAGs, or different OBot users) that PR into the same repo cannot both be `products`.
@@ -189,7 +197,7 @@ MVP: ✅ = MVP, ⏳ = later, ❌ = not in MVP.
 Static content served by the web client. Server: no work beyond auth endpoints.
 
 ### F-02 Login — GitHub & DataGSM ✅
-- AC1: `GET /auth/github/login` redirects to GitHub with scope `read:user` and a random `state` stored server-side. `GET /auth/datagsm/login` does the same for DataGSM.
+- AC1: `GET /auth/github/login` redirects to the GitHub App's user authorization page with a random `state` stored server-side. `GET /auth/datagsm/login` does the same for DataGSM.
 - AC2: Callback with invalid/missing `state` or `code` → 400, no session.
 - AC3: First login (either provider) creates a User with `is_new=true` and redirects to `/welcome`; returning user redirects to `/`.
 - AC4: Logout deletes the session (204). RAGs and bots remain.
@@ -226,12 +234,14 @@ Static content served by the web client. Server: no work beyond auth endpoints.
 - `PUT /rags/{id}/target` saves `repo`, `base_branch`, `head_branch` (default `obot/{romanized-name}`), `auto_router`.
   - If `fastapi_app` is `null`, force `auto_router=false` (PR contains only `obot_rag/` + dependencies; user adds the 2 lines manually).
   - No write permission → 403.
+  - **Public repo warning:** the PR commits the user's normalized records (`records.jsonl`, `chunks.jsonl`) into the repo. If the target repo is public, the response includes `"public_repo": true` and the client must show "your documents will be public". PR creation then requires `"confirm_public": true` in the body (else 400).
 
 ### F-07 RAG wizard ④ — summary, env, PR ✅
 - `GET /rags/{id}/summary` returns the summary and `env_text` for "copy all":
-  - `obot` mode: `OBOT_EMBED_KEY=<full value>`; `user` mode: embedding key left blank.
+  - `obot` mode: `OBOT_EMBED_KEY=<full value>`.
+  - `user` mode: `EMBED_BASE_URL=`, `EMBED_API_KEY=`, `EMBED_MODEL=<model from step ①>` (names only, except the model).
   - Answer LLM key **names only**: `ANTHROPIC_API_KEY=`, `OPENAI_API_KEY=`, `OBOT_LLM_KEY=` (user fills one).
-- `POST /rags/{id}/pull-requests` with `{"type":"create"}` → 202 `{pr_id, status:"creating"}`. Async; keeps running if the browser closes. Typical duration ~30 s.
+- `POST /rags/{id}/pull-requests` with `{"type":"create"}` → 202 `{pr_id, status:"creating"}`. Async; keeps running if the browser closes. ~30 s for small data; large documents in `obot` mode can take minutes (embedding), so there is no hard timeout — progress is reported per step.
   - 400 if no documents or no target. 409 if another PR for this RAG is in progress.
   - Head branch already exists → 409 `BRANCH_EXISTS` + `suggested_branch` (e.g. `obot/sangpum-annae-2`). Retry with `head_branch` in the body.
   - On failure, normalized documents and built index are **reused** on retry.
@@ -246,7 +256,7 @@ Static content served by the web client. Server: no work beyond auth endpoints.
 - Add: `POST /rags/{id}/documents` (same rules as F-05).
 - Replace: `PUT /rags/{id}/documents/{doc_id}` (multipart `file`). Name and slug are kept; document is marked `changed`.
 - Rename: `PATCH /rags/{id}/documents/{doc_id}` (display only; slug kept).
-- Delete: `DELETE /rags/{id}/documents/{doc_id}` → 204.
+- Delete: `DELETE /rags/{id}/documents/{doc_id}` → 204. Bots using the document lose it from `doc_ids` and become `modified`. If that would leave a bot with **no** documents → 409 listing those bots (the user must edit or delete them first).
 - Any of the above on a merged RAG sets RAG `status = changes_pending` and increments `pending_changes`.
 - "Send change PR": `POST /rags/{id}/pull-requests {"type":"update"}`. `.env` does not change.
 - `GET /rags/{id}` lists documents with `endpoint: /obot/rag/{slug}/chat`.
@@ -279,6 +289,8 @@ See §9 for the exact file set and rules.
 - `POST /embed/v1/embeddings`, **OpenAI-compatible** request/response, so generated code can switch between OBot and user embeddings by changing only `base_url`.
 - Auth: `Authorization: Bearer {OBOT_EMBED_KEY}`. Missing/invalid/revoked → 401. Over limit → 429.
 - Usage (requests, tokens) aggregated per key per day.
+- **Model ids are versioned and frozen** (e.g. `obot-embed-v1`). The vectors behind an id must never change, because indexes committed in users' repos were built with it. A new model gets a new id. Old ids keep being served until no merged RAG uses them; moving a RAG to a new model happens through a change PR that re-embeds everything.
+- Rate limits per key (requests/min, tokens/day): values **TBD**, configured via server env.
 
 ### F-16 Admin dashboard ✅
 - `GET /admin/stats?period=7d|30d|all`: users, rags, documents, bots, pull_requests, embedding_tokens.
@@ -299,7 +311,7 @@ See §9 for the exact file set and rules.
 ### 7.1 Conventions
 
 - Base path: none (paths below are absolute). JSON in/out unless multipart is stated.
-- Auth: session cookie unless stated otherwise.
+- Auth: session cookie + `X-OBot-CSRF` header on state-changing requests, unless stated otherwise (§4.2).
 - IDs are prefixed strings: `u_`, `rag_`, `doc_`, `bot_`, `pr_`.
 - Timestamps: ISO 8601 UTC (`2026-12-10T07:00:00Z`).
 - **Error body (all errors):**
@@ -365,12 +377,14 @@ Owner: **M** = Shin Mingi, **G** = Lee Geonwoo.
 | 37 | DELETE | `/users/me` | F-18 | user | ❌ | M |
 | 38 | GET | `/auth/datagsm/login` | F-02 | public | ✅ | M |
 | 39 | GET | `/auth/datagsm/callback` | F-02 | public | ✅ | M |
+| 40 | POST | `/github/webhook` | F-14 | GitHub signature | ✅ | G |
+| 41 | GET | `/github/app/setup` | F-06 | user | ✅ | M |
 
 ### 7.3 Endpoint details
 
 #### Auth & user
 
-**`GET /auth/github/login`** → `302` to GitHub (scope `read:user`).
+**`GET /auth/github/login`** → `302` to the GitHub App user authorization page.
 
 **`GET /auth/github/callback?code&state`** → verify `code`/`state`, create session. `302 /welcome` (new user) or `302 /` + `Set-Cookie`.
 
@@ -475,7 +489,7 @@ Both login endpoints accept an optional `next` query param (a relative path only
 {"pr_id":"pr_31","status":"open","number":12,
  "url":"https://github.com/acme/shop-api/pull/12","branch":"obot/sangpum-annae",
  "progress":{"step":"open_pr","done":4,"total":4},
- "files":[{"path":"obot_rag/data/config.json","kind":"generated"},{"path":".env.example","kind":"env_names"}],
+ "files":[{"path":"obot_rag/data/products/config.json","kind":"generated"},{"path":".env.example","kind":"env_names"}],
  "mergeable":true,"error":null}
 ```
 `files[].kind`: `template` | `generated` | `env_names` | `router` | `dependency` | `bot`.
@@ -583,6 +597,12 @@ Both login endpoints accept an optional `next` query param (a relative path only
 {"object":"list","data":[{"index":0,"embedding":[0.012,-0.034]}],"model":"obot-embed","usage":{"total_tokens":12}}
 ```
 
+#### GitHub App
+
+**`POST /github/webhook`** — GitHub App webhook. Verify `X-Hub-Signature-256` with `GITHUB_WEBHOOK_SECRET` (constant-time); invalid → 401. Handle `pull_request` (closed/merged → §5.2), `installation` and `installation_repositories` (refresh the cached installation list). Idempotent by `X-GitHub-Delivery` id. Respond `204` quickly and process asynchronously.
+
+**`GET /github/app/setup?installation_id&setup_action`** — the App's "Setup URL" after install/update. Refresh the user's installations via `GET /user/installations`, then `302` back to the wizard (`next` or `/`).
+
 #### Settings ❌
 
 **`GET /github/installations`**
@@ -639,13 +659,15 @@ templates/
 - `builder.py` manifest/hash logic → reference for the PR pipeline cache.
 - `llm/ollama.py`, `api/`, and `cli.py` are not used.
 
+**Generated files live per document** (`obot_rag/data/{doc_slug}/…`), never as one shared file at the root of `data/`. That way a change PR touches only the affected documents, and slug uniqueness (§5.3) is enough to prevent collisions in a repo.
+
 ### 8.2 Slots Claude fills
 
 | Template | Slots (per document unless noted) | Validation |
 |---|---|---|
 | `config.json.j2` | `id_field`, `text_fields[]` (go into embedding text), `numeric_fields[]`, `filter_fields[]` (metadata, not embedded), `display_fields[]`, `doc_summary` (1–2 lines), `default_top_k` (3–20) | Every field name must exist in the parsed schema; `numeric_fields` must be numeric in ≥95% of sampled records; `id_field` unique in the document (fallback: row index) |
 | `chunking.json.j2` | `strategy` ∈ `record` \| `record_split` \| `field_group`, `max_chars`, `overlap`, `record_template` (e.g. `"상품명: {name}\n가격: {price}"`) | Strategy from the enum only; `record_template` may reference existing fields only; `200 ≤ max_chars ≤ 4000`; `0 ≤ overlap < max_chars` |
-| `prompt.md.j2` | `service_context`, per-document `description`, `answer_rules[]`, `aggregate_hint` (per RAG) | Length limits; no key-like strings; no template syntax injected |
+| `prompt.md.j2` | `service_context`, `description`, `answer_rules[]`, `aggregate_hint` | Length limits; no key-like strings; no template syntax injected |
 | `routing.json.j2` | Per document: `search_examples[]` and `aggregate_examples[]` (3–8 example questions each, written for this data, e.g. "제일 비싼 상품은?" → aggregate) | Each list non-empty; questions only, no SQL |
 | `bot.md.j2` | `system_prompt` (from `POST /bots/prompt-draft`, edited by the user) | Deterministic parts (doc slugs, bot slug, tone, language) are filled by OBot, not by Claude |
 
@@ -669,6 +691,7 @@ Runs as a background job for every PR (`create` / `update`; `bot` skips steps 1�
      - JSON: a top-level array of objects, or an object containing one array of objects. Anything else → `INVALID_FILE`.
      - JSONL: one JSON object per line. Blank lines are ignored; any invalid line → `INVALID_FILE` with its line number.
      - CSV: header row required; UTF-8, BOM tolerated.
+     - Nested objects are flattened to dot keys (`price.amount`); arrays are kept as JSON strings. These flattened keys are the field names used by slots and by the SQLite table.
    - Compute `records` and `fields` (the union of keys/columns).
    - Run the Claude fill (§8.3) for `config.json`, `chunking.json`, `prompt.md`, and `routing.json`.
 2. **build_index**
@@ -698,11 +721,11 @@ Rules:
 | Path | Kind | Notes |
 |---|---|---|
 | `obot_rag/*.py`, `obot_rag/llm/` | template | Copied from `templates/obot_rag/fixed/` as-is |
-| `obot_rag/data/config.json` | generated | Rendered from `config.json.j2` (§8.2) |
-| `obot_rag/data/chunking.json` | generated | Rendered from `chunking.json.j2` (§8.2) |
-| `obot_rag/data/prompt.md` | generated | Rendered from `prompt.md.j2` (§8.2) |
-| `obot_rag/data/routing.json` | generated | Rendered from `routing.json.j2` (§8.2) |
-| `obot_rag/data/manifest.json` | generated | Index manifest (see §9.1) |
+| `obot_rag/data/{doc_slug}/config.json` | generated | Rendered from `config.json.j2` (§8.2) |
+| `obot_rag/data/{doc_slug}/chunking.json` | generated | Rendered from `chunking.json.j2` (§8.2) |
+| `obot_rag/data/{doc_slug}/prompt.md` | generated | Rendered from `prompt.md.j2` (§8.2) |
+| `obot_rag/data/{doc_slug}/routing.json` | generated | Rendered from `routing.json.j2` (§8.2) |
+| `obot_rag/data/{doc_slug}/manifest.json` | generated | Index manifest (see §9.1) |
 | `obot_rag/data/{doc_slug}/records.jsonl` | generated | Normalized records, one per line |
 | `obot_rag/data/{doc_slug}/chunks.jsonl` | generated | Chunk text + `record_id`, row-aligned with embeddings |
 | `obot_rag/data/{doc_slug}/embeddings-NNN.f16.npy` | generated | `obot` mode only — embedding shards |
@@ -713,7 +736,8 @@ Rules:
 | dependency file (`pyproject.toml` / `requirements.txt`) | dependency | Add required packages only |
 
 - Bot PRs change only `obot_rag/bots/{bot_slug}.md`.
-- Change PRs update only affected documents' data, config, and prompt.
+- Change PRs update only the affected `obot_rag/data/{doc_slug}/` folders (deleted documents → folder removed).
+- **Edits to user files are idempotent:** the 2 router lines, `.env.example` names, `.gitignore` entry, and dependencies are added only if missing. A second PR to the same repo never duplicates them, and existing lines are never reordered or removed.
 
 ### 9.1 Index format (committed to the user's repo)
 
@@ -721,7 +745,7 @@ Goal: no extra infrastructure in the user's service (no vector DB server), porta
 
 | File | Format | Why |
 |---|---|---|
-| `manifest.json` | JSON: `obot_template_version`, `embedding_mode`, `embedding_model`, `dim`, `normalized: true`, and per document: `slug`, `content_hash`, `chunk_count`, `shards[]` with SHA-256 checksums | The loader verifies that files match; a mismatch triggers a rebuild in `user` mode or a clear startup error in `obot` mode |
+| `manifest.json` (per document) | JSON: `obot_template_version`, `slug`, `embedding_mode`, `embedding_model` (versioned id, F-15), `dim`, `normalized: true`, `content_hash`, `chunk_count`, `shards[]` with SHA-256 checksums | The loader verifies that files match; a mismatch triggers a rebuild in `user` mode or a clear startup error in `obot` mode |
 | `records.jsonl` | One normalized record per line | Text → reviewable in the PR diff; source for aggregate questions (§8.5) |
 | `chunks.jsonl` | `{"i":0,"record_id":"12","text":"..."}` per line | Text; row `i` = embedding row `i` |
 | `embeddings-NNN.f16.npy` | NumPy `float16`, shape `(n, dim)`, L2-normalized, sharded so each file is **≤ 45 MB** | Half the size of float32 with negligible retrieval loss; NumPy is the only dependency; stays under GitHub's 50 MB warning / 100 MB hard limit |
@@ -748,6 +772,7 @@ Auth on chat endpoints is decided by the user's service.
 | Var | Required | Notes |
 |---|:-:|---|
 | `OBOT_EMBED_KEY` | when `obot` mode | Per-RAG key `obk_live_...`, filled in by the summary step |
+| `OBOT_EMBED_BASE_URL` | optional | OBot embedding API base URL; the generated code defaults to OBot's production URL |
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OBOT_LLM_KEY` | one of | Answer LLM. Claude/GPT keys are never sent to OBot. |
 | `OBOT_LLM_MODEL` | optional | Model name |
 | `EMBED_BASE_URL` | when `user` mode | Any OpenAI-compatible embeddings endpoint (e.g. `https://api.openai.com/v1`) |
@@ -769,6 +794,9 @@ The generated code picks the answer LLM by which key is set.
 - Uploaded files: enforce size limit before full read; parse with safe parsers only; never execute content.
 - OAuth `state` verification; session cookies HttpOnly + Secure + SameSite.
 - Rate-limit the embedding API per key (429).
+- GitHub user tokens: encrypted at rest, used only for listing installations/repos.
+- Webhooks: signature verified, deliveries de-duplicated.
+- Public target repos require explicit confirmation before committing user data (F-06).
 
 ---
 
@@ -803,10 +831,14 @@ The generated code picks the answer LLM by which key is set.
 
 ### 12.0.1 Still open (ask before implementing)
 
+0. **Several RAGs in one repo?** ⚠️ MVP-blocking. Per-RAG keys + a single `OBOT_EMBED_KEY` env var cannot coexist when two `obot`-mode RAGs target the same repo. The same goes for two `user`-mode RAGs with different `EMBED_*` settings.
+   - Option A (recommended for MVP): **one RAG per repo.** `PUT /target` returns 409 if another RAG already targets that repo; users add more documents to the existing RAG instead.
+   - Option B: per-RAG env var names (`OBOT_EMBED_KEY_{RAG}`) recorded in each document's `manifest.json`.
 1. **OBot LLM:** confirmed as the 3rd answer-LLM option (`OBOT_LLM_KEY`). Still open: an OpenAI-compatible `/chat/completions` next to the embedding API? Same key as `OBOT_EMBED_KEY` or a separate one? Free tier / usage limits? (Not MVP-blocking.)
 2. **DataGSM API details:** OAuth endpoint URLs, scopes, and which profile fields to map to `name` / `avatar_url`. Check DataGSM's docs.
 3. **PR branch default:** settings `pr_branch` (`obot/setup`) vs wizard default `obot/{romanized-name}`. Use the setting as a prefix? (Settings are not MVP; use the wizard default for now.)
-4. **OBot embedding model** choice (determines `dim`).
+4. **OBot embedding model** choice (determines `dim` and the first versioned id, e.g. `obot-embed-v1`).
+5. **Embedding API rate limits:** requests/min and tokens/day per key.
 
 ### 12.1 README inconsistencies to fix
 
