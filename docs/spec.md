@@ -71,7 +71,8 @@ Core principles:
 | Templating | Jinja2 (template skeletons in §8.1) | proposed |
 | GitHub | **One GitHub App** for both login (user authorization) and repo access (installation), via `httpx` | proposed |
 | AI | Anthropic SDK, Claude Sonnet — fills template slots (§8) and drafts bot prompts. Uses **OBot's own** `ANTHROPIC_API_KEY` from the server `.env`, never the user's key. | proposed |
-| Embedding | OBot-hosted embedding model behind an OpenAI-compatible API (model: **TBD**) | TBD |
+| Embedding | **Qwen3-Embedding-4B**, served as model id `obot-embed-v1` behind an OpenAI-compatible API. Native dim 2560 → truncated to **1024** (MRL) and L2-normalized. Queries get the instruction prefix `Instruct: {query_task}\nQuery:{question}`; documents get no prefix. | ✅ confirmed (dim 1024 proposed) |
+| OBot LLM | **gemma-4-26b-a4b-it**, served by vLLM behind an OpenAI-compatible `POST /llm/v1/chat/completions` on the OBot server. Thinking mode off for chatbot answers. | ✅ confirmed |
 | Tests | `pytest`, `pytest-asyncio`, `httpx.AsyncClient` | proposed |
 | Lint/format | `ruff` | proposed |
 | Deploy | Docker, single server (SV) hosting web + embedding server; all production secrets in server `.env` | proposed |
@@ -289,7 +290,7 @@ See §9 for the exact file set and rules.
 - `POST /embed/v1/embeddings`, **OpenAI-compatible** request/response, so generated code can switch between OBot and user embeddings by changing only `base_url`.
 - Auth: `Authorization: Bearer {OBOT_EMBED_KEY}`. Missing/invalid/revoked → 401. Over limit → 429.
 - Usage (requests, tokens) aggregated per key per day.
-- **Model ids are versioned and frozen** (e.g. `obot-embed-v1`). The vectors behind an id must never change, because indexes committed in users' repos were built with it. A new model gets a new id. Old ids keep being served until no merged RAG uses them; moving a RAG to a new model happens through a change PR that re-embeds everything.
+- **Model ids are versioned and frozen.** `obot-embed-v1` = Qwen3-Embedding-4B, 1024 dims, L2-normalized. The vectors behind an id must never change, because indexes committed in users' repos were built with it. A new model gets a new id. Old ids keep being served until no merged RAG uses them; moving a RAG to a new model happens through a change PR that re-embeds everything.
 - Rate limits per key (requests/min, tokens/day): values **TBD**, configured via server env.
 
 ### F-16 Admin dashboard ✅
@@ -334,51 +335,51 @@ See §9 for the exact file set and rules.
 
 ### 7.2 Endpoint index
 
-Owner: **M** = Shin Mingi, **G** = Lee Geonwoo.
+Task: **1** = Lee Geonwoo (이건우), **2** = Shin Mingi (신민기). See §14 for the full split.
 
-| # | Method | Path | Feature | Auth | MVP | Owner |
+| # | Method | Path | Feature | Auth | MVP | Task |
 |---|---|---|---|---|:-:|:-:|
-| 1 | GET | `/auth/github/login` | F-02 | public | ✅ | M |
-| 2 | GET | `/auth/github/callback` | F-02 | public | ✅ | M |
-| 3 | POST | `/auth/logout` | F-02 | user | ✅ | M |
-| 4 | GET | `/users/me` | F-02 | user | ✅ | M |
-| 5 | GET | `/dashboard/summary` | F-03 | user | ⏳ | M |
-| 6 | POST | `/rags` | F-04 | user | ✅ | G |
-| 7 | PUT | `/rags/{rag_id}/embedding` | F-04 | user | ✅ | G |
-| 8 | DELETE | `/rags/{rag_id}` | F-04 | user | ✅ | M |
-| 9 | PATCH | `/rags/{rag_id}` | F-05 | user | ✅ | M |
-| 10 | POST | `/rags/{rag_id}/documents` | F-05, F-09 | user | ✅ | G |
-| 11 | GET | `/github/repos` | F-06 | user | ✅ | M |
-| 12 | GET | `/github/repos/{owner}/{repo}/branches` | F-06 | user | ✅ | M |
-| 13 | PUT | `/rags/{rag_id}/target` | F-06 | user | ✅ | G |
-| 14 | GET | `/rags/{rag_id}/summary` | F-07 | user | ✅ | M |
-| 15 | POST | `/rags/{rag_id}/pull-requests` | F-07, F-09, F-13 | user | ✅ | G |
-| 16 | GET | `/pull-requests/{pr_id}` | F-07 | user | ✅ | M |
-| 17 | GET | `/rags` | F-08 | user | ✅ | M |
-| 18 | GET | `/rags/{rag_id}` | F-09 | user | ✅ | M |
-| 19 | PUT | `/rags/{rag_id}/documents/{doc_id}` | F-09 | user | ✅ | G |
-| 20 | PATCH | `/rags/{rag_id}/documents/{doc_id}` | F-09 | user | ✅ | M |
-| 21 | DELETE | `/rags/{rag_id}/documents/{doc_id}` | F-09 | user | ✅ | G |
-| 22 | GET | `/rags/{rag_id}/api-key` | F-10 | user | ✅ | M |
-| 23 | POST | `/rags/{rag_id}/api-key/rotate` | F-10 | user | ✅ | G |
-| 24 | GET | `/rags/{rag_id}/api-key/usage` | F-10 | user | ⏳ | M |
-| 25 | POST | `/bots/prompt-draft` | F-12 | user | ✅ | G |
-| 26 | POST | `/bots` | F-12 | user | ✅ | M |
-| 27 | GET | `/bots` | F-13 | user | ✅ | M |
-| 28 | GET | `/bots/{bot_id}` | F-13 | user | ✅ | M |
-| 29 | PATCH | `/bots/{bot_id}` | F-13 | user | ✅ | G |
-| 30 | DELETE | `/bots/{bot_id}` | F-13 | user | ❌ | M |
-| 31 | GET | `/admin/stats` | F-16 | admin | ✅ | G |
-| 32 | GET | `/admin/recent` | F-16 | admin | ✅ | G |
-| 33 | POST | `/embed/v1/embeddings` | F-15 | embed key | ✅ | G |
-| 34 | GET | `/github/installations` | F-18 | user | ❌ | M |
-| 35 | GET | `/users/me/settings` | F-18 | user | ❌ | M |
-| 36 | PATCH | `/users/me/settings` | F-18 | user | ❌ | M |
-| 37 | DELETE | `/users/me` | F-18 | user | ❌ | M |
-| 38 | GET | `/auth/datagsm/login` | F-02 | public | ✅ | M |
-| 39 | GET | `/auth/datagsm/callback` | F-02 | public | ✅ | M |
-| 40 | POST | `/github/webhook` | F-14 | GitHub signature | ✅ | G |
-| 41 | GET | `/github/app/setup` | F-06 | user | ✅ | M |
+| 1 | GET | `/auth/github/login` | F-02 | public | ✅ | 2 |
+| 2 | GET | `/auth/github/callback` | F-02 | public | ✅ | 2 |
+| 3 | POST | `/auth/logout` | F-02 | user | ✅ | 2 |
+| 4 | GET | `/users/me` | F-02 | user | ✅ | 2 |
+| 5 | GET | `/dashboard/summary` | F-03 | user | ⏳ | 2 |
+| 6 | POST | `/rags` | F-04 | user | ✅ | 1 |
+| 7 | PUT | `/rags/{rag_id}/embedding` | F-04 | user | ✅ | 1 |
+| 8 | DELETE | `/rags/{rag_id}` | F-04 | user | ✅ | 2 |
+| 9 | PATCH | `/rags/{rag_id}` | F-05 | user | ✅ | 2 |
+| 10 | POST | `/rags/{rag_id}/documents` | F-05, F-09 | user | ✅ | 1 |
+| 11 | GET | `/github/repos` | F-06 | user | ✅ | 2 |
+| 12 | GET | `/github/repos/{owner}/{repo}/branches` | F-06 | user | ✅ | 2 |
+| 13 | PUT | `/rags/{rag_id}/target` | F-06 | user | ✅ | 1 |
+| 14 | GET | `/rags/{rag_id}/summary` | F-07 | user | ✅ | 2 |
+| 15 | POST | `/rags/{rag_id}/pull-requests` | F-07, F-09, F-13 | user | ✅ | 1 |
+| 16 | GET | `/pull-requests/{pr_id}` | F-07 | user | ✅ | 2 |
+| 17 | GET | `/rags` | F-08 | user | ✅ | 2 |
+| 18 | GET | `/rags/{rag_id}` | F-09 | user | ✅ | 2 |
+| 19 | PUT | `/rags/{rag_id}/documents/{doc_id}` | F-09 | user | ✅ | 1 |
+| 20 | PATCH | `/rags/{rag_id}/documents/{doc_id}` | F-09 | user | ✅ | 2 |
+| 21 | DELETE | `/rags/{rag_id}/documents/{doc_id}` | F-09 | user | ✅ | 1 |
+| 22 | GET | `/rags/{rag_id}/api-key` | F-10 | user | ✅ | 2 |
+| 23 | POST | `/rags/{rag_id}/api-key/rotate` | F-10 | user | ✅ | 1 |
+| 24 | GET | `/rags/{rag_id}/api-key/usage` | F-10 | user | ⏳ | 2 |
+| 25 | POST | `/bots/prompt-draft` | F-12 | user | ✅ | 1 |
+| 26 | POST | `/bots` | F-12 | user | ✅ | 2 |
+| 27 | GET | `/bots` | F-13 | user | ✅ | 2 |
+| 28 | GET | `/bots/{bot_id}` | F-13 | user | ✅ | 2 |
+| 29 | PATCH | `/bots/{bot_id}` | F-13 | user | ✅ | 1 |
+| 30 | DELETE | `/bots/{bot_id}` | F-13 | user | ❌ | 2 |
+| 31 | GET | `/admin/stats` | F-16 | admin | ✅ | 1 |
+| 32 | GET | `/admin/recent` | F-16 | admin | ✅ | 1 |
+| 33 | POST | `/embed/v1/embeddings` | F-15 | embed key | ✅ | 1 |
+| 34 | GET | `/github/installations` | F-18 | user | ❌ | 2 |
+| 35 | GET | `/users/me/settings` | F-18 | user | ❌ | 2 |
+| 36 | PATCH | `/users/me/settings` | F-18 | user | ❌ | 2 |
+| 37 | DELETE | `/users/me` | F-18 | user | ❌ | 2 |
+| 38 | GET | `/auth/datagsm/login` | F-02 | public | ✅ | 2 |
+| 39 | GET | `/auth/datagsm/callback` | F-02 | public | ✅ | 2 |
+| 40 | POST | `/github/webhook` | F-14 | GitHub signature | ✅ | 2 |
+| 41 | GET | `/github/app/setup` | F-06 | user | ✅ | 2 |
 
 ### 7.3 Endpoint details
 
@@ -665,7 +666,7 @@ templates/
 
 | Template | Slots (per document unless noted) | Validation |
 |---|---|---|
-| `config.json.j2` | `id_field`, `text_fields[]` (go into embedding text), `numeric_fields[]`, `filter_fields[]` (metadata, not embedded), `display_fields[]`, `doc_summary` (1–2 lines), `default_top_k` (3–20) | Every field name must exist in the parsed schema; `numeric_fields` must be numeric in ≥95% of sampled records; `id_field` unique in the document (fallback: row index) |
+| `config.json.j2` | `id_field`, `text_fields[]` (go into embedding text), `numeric_fields[]`, `filter_fields[]` (metadata, not embedded), `display_fields[]`, `doc_summary` (1–2 lines), `default_top_k` (3–20), `query_task` (one English sentence for the Qwen3 query instruction, e.g. "Given a customer question, retrieve product records that answer it") | Every field name must exist in the parsed schema; `numeric_fields` must be numeric in ≥95% of sampled records; `id_field` unique in the document (fallback: row index) |
 | `chunking.json.j2` | `strategy` ∈ `record` \| `record_split` \| `field_group`, `max_chars`, `overlap`, `record_template` (e.g. `"상품명: {name}\n가격: {price}"`) | Strategy from the enum only; `record_template` may reference existing fields only; `200 ≤ max_chars ≤ 4000`; `0 ≤ overlap < max_chars` |
 | `prompt.md.j2` | `service_context`, `description`, `answer_rules[]`, `aggregate_hint` | Length limits; no key-like strings; no template syntax injected |
 | `routing.json.j2` | Per document: `search_examples[]` and `aggregate_examples[]` (3–8 example questions each, written for this data, e.g. "제일 비싼 상품은?" → aggregate) | Each list non-empty; questions only, no SQL |
@@ -828,17 +829,19 @@ The generated code picks the answer LLM by which key is set.
 | User embedding | Any OpenAI-compatible endpoint, user's responsibility; OBot keeps no provider list |
 | User-mode embedding timing | At user service startup, cached locally |
 | Index format | JSONL + sharded float16 `.npy` + manifest (§9.1) |
+| OBot embedding model | Qwen3-Embedding-4B → `obot-embed-v1` (1024 dims) |
+| OBot LLM model | gemma-4-26b-a4b-it, OpenAI-compatible `/llm/v1/chat/completions` |
+| Work split | Task 1 = Lee Geonwoo, Task 2 = Shin Mingi (§14) |
 
 ### 12.0.1 Still open (ask before implementing)
 
 0. **Several RAGs in one repo?** ⚠️ MVP-blocking. Per-RAG keys + a single `OBOT_EMBED_KEY` env var cannot coexist when two `obot`-mode RAGs target the same repo. The same goes for two `user`-mode RAGs with different `EMBED_*` settings.
    - Option A (recommended for MVP): **one RAG per repo.** `PUT /target` returns 409 if another RAG already targets that repo; users add more documents to the existing RAG instead.
    - Option B: per-RAG env var names (`OBOT_EMBED_KEY_{RAG}`) recorded in each document's `manifest.json`.
-1. **OBot LLM:** confirmed as the 3rd answer-LLM option (`OBOT_LLM_KEY`). Still open: an OpenAI-compatible `/chat/completions` next to the embedding API? Same key as `OBOT_EMBED_KEY` or a separate one? Free tier / usage limits? (Not MVP-blocking.)
+1. **OBot LLM key:** same value as `OBOT_EMBED_KEY` or a separately issued key? Free tier / usage limits? (The model and API shape are decided.)
 2. **DataGSM API details:** OAuth endpoint URLs, scopes, and which profile fields to map to `name` / `avatar_url`. Check DataGSM's docs.
 3. **PR branch default:** settings `pr_branch` (`obot/setup`) vs wizard default `obot/{romanized-name}`. Use the setting as a prefix? (Settings are not MVP; use the wizard default for now.)
-4. **OBot embedding model** choice (determines `dim` and the first versioned id, e.g. `obot-embed-v1`).
-5. **Embedding API rate limits:** requests/min and tokens/day per key.
+4. **Embedding / LLM API rate limits:** requests/min and tokens/day per key.
 
 ### 12.1 README inconsistencies to fix
 
@@ -861,3 +864,54 @@ The current `README.md` predates this spec:
 7. **Bots** — F-11 → F-13, bot PRs.
 8. **Admin & deploy** — F-16, F-17.
 9. Later — ⏳ and ❌ items.
+
+---
+
+## 14. Work Split — Task 1 / Task 2
+
+Two backend developers work in parallel. Endpoint ownership follows the Notion API spec (§7.2 `Task` column). Agents working for one task must not change the other task's modules without saying so in the PR.
+
+### Task 1 — Lee Geonwoo (이건우): RAG engine, generation, AI
+
+| Area | Scope |
+|---|---|
+| Templates | `templates/obot_rag/fixed/` (generated chatbot code) and `fill/` skeletons, slot schemas + validation, default slots, renderer (§8.1–8.2, §9) |
+| Document processing | Upload endpoint, JSON/JSONL/CSV parsing (async, progress), flattening, schema analysis (port `lkw-k/Obot` `loader.py` / `schema.py`), replace/delete (#10, #19, #21) |
+| RAG setup | `POST /rags`, embedding mode change, target save incl. slug-collision + public-repo checks (#6, #7, #13) |
+| Generation pipeline | Claude fill (§8.3), chunking, index build (JSONL + `.npy` shards + manifest), commit + open PR job, open-PR reuse, retry/cache (#15, §8.4) |
+| OBot models | Embedding server `POST /embed/v1/embeddings` with Qwen3-Embedding-4B (`obot-embed-v1`), OBot LLM proxy for gemma-4-26b-a4b-it, per-key usage + rate limits (#33, F-15) |
+| Keys | Key issue, encryption, verify, rotate (#23) |
+| Bots (AI side) | Prompt draft with Claude, bot edit (#25, #29) |
+| Admin | Stats and recent lists (#31, #32) |
+
+### Task 2 — Shin Mingi (신민기): platform, auth, GitHub, management APIs
+
+| Area | Scope |
+|---|---|
+| Foundation | Project skeleton, config/env, MySQL + SQLAlchemy + Alembic, error model (§7.1), sessions, CSRF, ownership checks, test fixtures |
+| Auth | GitHub App user login, DataGSM login, identity linking, logout, `/users/me` (#1–4, #38, #39) |
+| GitHub integration | Installations, repo/branch listing, FastAPI detection, App setup callback, webhook + PR/RAG/bot status sync (#11, #12, #40, #41, §5.2) |
+| RAG management | Name, cancel, list, detail, summary + `env_text`, document rename (#8, #9, #14, #17, #18, #20) |
+| PR status | `GET /pull-requests/{id}` (#16) |
+| Keys (read) | Key copy, usage (#22, #24) |
+| Bots (CRUD) | Save, list, detail, delete (#26–28, #30) |
+| Later | Dashboard, settings, account deletion (#5, #34–37) |
+| Deploy | Dockerfile, compose (API + MySQL + Redis + model servers), server `.env` (F-17) |
+
+### Handoffs between tasks
+
+| What | From → To | Needed for |
+|---|---|---|
+| DB models + migrations for User, Rag, Document, Bot, PullRequest, ApiKey | Task 2 → Task 1 | Everything in Task 1. **Do this first.** Task 1 adds columns or tables through its own Alembic migrations |
+| Auth dependency (`current_user`) + ownership helper | Task 2 → Task 1 | All Task 1 endpoints |
+| GitHub installation-token helper (`get_installation_client(repo)`) | Task 2 → Task 1 | Committing files and opening PRs |
+| PR job interface: `enqueue_pr(rag_id, type, ...)` → `pr_id`, and job state writes to `PullRequest` | Task 1 → Task 2 | `GET /pull-requests/{id}` and webhook status sync |
+| Key lookup by hash (`verify_embed_key`) | Task 1 → Task 2 | Key copy endpoint |
+| `env_text` builder rules (§9.3) | Task 1 → Task 2 | Summary endpoint |
+
+### Order
+
+1. **Task 2:** foundation + DB models + auth. **Task 1, in parallel:** templates + renderer (no DB needed), tested on their own.
+2. **Task 2:** GitHub integration. **Task 1:** document processing + RAG setup + keys.
+3. **Task 1:** generation pipeline + OBot model servers. **Task 2:** management APIs + PR status + webhook.
+4. Both: bots, admin, deploy, end-to-end test (sign in → upload → PR → merge → chat).
