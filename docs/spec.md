@@ -616,23 +616,37 @@ templates/
       router.py                 # /obot/rag/{slug}/chat, /obot/bots/{slug}/chat, /obot/health
       loader.py                 # loads data/, config, chunking, prompts, bots
       chunker.py                # executes chunking.json
-      retriever.py              # hybrid search (keyword + embedding) + aggregate queries
+      store.py                  # loads .npy shards / user-mode cache; builds BM25 + in-memory SQLite at startup
+      retriever.py              # hybrid search (keyword + embedding) fused with RRF
+      query_router.py           # LLM classifies each question: search vs aggregate
+      sql_agent.py              # aggregate questions: Text-to-SQL over read-only in-memory SQLite
+      generator.py              # builds the final LLM call: system prompt + history + context
       embed_client.py           # OpenAI-compatible client (OBot or user base_url)
       llm/                      # Claude / OpenAI / OBot LLM adapters, picked by which key is set
     fill/                       # Jinja2 skeletons with slots filled from Claude's output
       config.json.j2
       chunking.json.j2
       prompt.md.j2
+      routing.json.j2
       bot.md.j2
 ```
+
+**Reference implementation:** `lkw-k/Obot` (commit `af1fa3a`) already has a working standalone pipeline. Port it rather than rewriting from scratch:
+- `loader.py` and `schema.py` → OBot Server document parsing and schema analysis, which feed the Claude fill.
+- `retriever.py` (RRF), `router.py`, `sql_agent.py`, `generator.py`, `bot.py`, and `llm/anthropic.py` / `llm/openai.py` → `templates/obot_rag/fixed/`. Replace hard-coded constants (system prompt, chunk format, top_k, routing) with reads from the generated `data/` files.
+- `store.py` (Qdrant + SQLite file) → rewrite for the numpy index format (§9.1).
+- `embedder.py` (bge-m3) → candidate model for the OBot embedding server (F-15), never shipped to user services.
+- `builder.py` manifest/hash logic → reference for the PR pipeline cache.
+- `llm/ollama.py`, `api/`, and `cli.py` are not used.
 
 ### 8.2 Slots Claude fills
 
 | Template | Slots (per document unless noted) | Validation |
 |---|---|---|
-| `config.json.j2` | `id_field`, `text_fields[]`, `numeric_fields[]`, `filter_fields[]`, `display_fields[]`, `doc_summary` (1–2 lines) | Every field name must exist in the parsed schema; `numeric_fields` must be numeric in ≥95% of sampled records; `id_field` unique in the document (fallback: row index) |
+| `config.json.j2` | `id_field`, `text_fields[]` (go into embedding text), `numeric_fields[]`, `filter_fields[]` (metadata, not embedded), `display_fields[]`, `doc_summary` (1–2 lines), `default_top_k` (3–20) | Every field name must exist in the parsed schema; `numeric_fields` must be numeric in ≥95% of sampled records; `id_field` unique in the document (fallback: row index) |
 | `chunking.json.j2` | `strategy` ∈ `record` \| `record_split` \| `field_group`, `max_chars`, `overlap`, `record_template` (e.g. `"상품명: {name}\n가격: {price}"`) | Strategy from the enum only; `record_template` may reference existing fields only; `200 ≤ max_chars ≤ 4000`; `0 ≤ overlap < max_chars` |
 | `prompt.md.j2` | `service_context`, per-document `description`, `answer_rules[]`, `aggregate_hint` (per RAG) | Length limits; no key-like strings; no template syntax injected |
+| `routing.json.j2` | Per document: `search_examples[]` and `aggregate_examples[]` (3–8 example questions each, written for this data, e.g. "제일 비싼 상품은?" → aggregate) | Each list non-empty; questions only, no SQL |
 | `bot.md.j2` | `system_prompt` (from `POST /bots/prompt-draft`, edited by the user) | Deterministic parts (doc slugs, bot slug, tone, language) are filled by OBot, not by Claude |
 
 Chunking is always **record-based**: one record is the smallest unit, and `record_split` only splits a long record while keeping its `id_field` on every piece. The strategy names map to fixed code in `chunker.py`; adding a strategy means changing the template, not the prompt.
@@ -656,7 +670,7 @@ Runs as a background job for every PR (`create` / `update`; `bot` skips steps 1�
      - JSONL: one JSON object per line. Blank lines are ignored; any invalid line → `INVALID_FILE` with its line number.
      - CSV: header row required; UTF-8, BOM tolerated.
    - Compute `records` and `fields` (the union of keys/columns).
-   - Run the Claude fill (§8.3) for `config.json`, `chunking.json`, and `prompt.md`.
+   - Run the Claude fill (§8.3) for `config.json`, `chunking.json`, `prompt.md`, and `routing.json`.
 2. **build_index**
    - Chunk each document with `chunking.json`.
    - `obot` mode: OBot embeds the chunks with its own model and builds the index during the PR job.
@@ -673,7 +687,8 @@ Rules:
 ### 8.5 Retrieval behavior required in generated code
 
 - **Hybrid search:** keyword (e.g. BM25) + semantic (embedding) combined.
-- **Aggregate questions** ("what's the most expensive item?") are answered by computing over the **full** document data (from `config.json` numeric fields), not just top-k chunks.
+- **Routing:** `query_router.py` asks the answer LLM (JSON mode) whether a question is `search` or `aggregate`, using the few-shot examples from `routing.json`. If routing fails or is ambiguous, fall back to `search`.
+- **Aggregate questions** ("what's the most expensive item?") run over the **full** document data, not top-k chunks: at startup `records.jsonl` is loaded into an in-memory SQLite table (columns from `config.json`). The LLM writes one `SELECT`, which is executed with a read-only authorizer (SELECT only, no PRAGMA/ATTACH, row limit). The result rows become the answer context. If the SQL fails, fall back to search.
 - Answers include `sources` (document filename, record id, score).
 
 ---
@@ -686,6 +701,7 @@ Rules:
 | `obot_rag/data/config.json` | generated | Rendered from `config.json.j2` (§8.2) |
 | `obot_rag/data/chunking.json` | generated | Rendered from `chunking.json.j2` (§8.2) |
 | `obot_rag/data/prompt.md` | generated | Rendered from `prompt.md.j2` (§8.2) |
+| `obot_rag/data/routing.json` | generated | Rendered from `routing.json.j2` (§8.2) |
 | `obot_rag/data/manifest.json` | generated | Index manifest (see §9.1) |
 | `obot_rag/data/{doc_slug}/records.jsonl` | generated | Normalized records, one per line |
 | `obot_rag/data/{doc_slug}/chunks.jsonl` | generated | Chunk text + `record_id`, row-aligned with embeddings |
