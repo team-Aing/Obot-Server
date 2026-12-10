@@ -928,14 +928,16 @@ branch from latest main → implement + test → commit
 
 ### 15.1 Branches
 
+- **One feature = one branch = one PR.** Never develop two features on one branch, and never develop on `main`. A feature is one §6 item (`F-xx`) or one §13 / §14 work unit (e.g. templates, foundation).
 - Always branch from the latest `main`.
-- Names: `feat/t1-<topic>` (Task 1), `feat/t2-<topic>` (Task 2), `fix/<topic>`, `docs/<topic>`, `chore/<topic>`.
+- Names: `feat/t1-<topic>` (Task 1), `feat/t2-<topic>` (Task 2), `fix/<topic>`, `docs/<topic>`, `chore/<topic>`. When the branch implements a §6 feature, put its id in the topic: `feat/t2-f02-login`, `feat/t1-f05-documents`.
+- Large features may be split into several branches (e.g. `feat/t1-f15-embed-server`, `feat/t1-f15-rate-limit`), each merged on its own.
 - Implement only that branch's topic, inside your task's scope (§14). If you must touch the other task's modules, keep it minimal and explain why in the PR.
-- Keep branches small and short-lived. The longer a branch lives, the more likely it conflicts.
+- Keep branches small and short-lived. The longer a branch lives, the more likely it conflicts. Start the next feature from `main` after the previous one merges, not from the unmerged branch.
 
 ```bash
 git switch main && git pull origin main
-git switch -c feat/t1-templates
+git switch -c feat/t1-f05-documents
 ```
 
 ### 15.2 Commits: always commit a finished task
@@ -1017,3 +1019,60 @@ Once the latest review has no high-severity issue, merge without waiting to be a
 4. `git switch main && git pull origin main`.
 
 Never merge with failing checks, an unresolved high-severity issue, or a conflict.
+
+---
+
+## 16. CI/CD
+
+**CI gates every PR; CD ships `main` to the single production server (F-17).** CI is implemented (`.github/workflows/ci.yml`). CD is a design: implement it with F-17 once the Dockerfiles exist, and settle §16.4 first.
+
+```
+feature branch ──push──▶ PR ──▶ CI (lint · test · guard) ──▶ code review ──▶ merge to main
+                                                                                 │
+main ──▶ CI ──▶ build images ──▶ GHCR (sha tag) ──▶ deploy to SV (production) ──▶ health check
+```
+
+### 16.1 CI (implemented)
+
+Runs on every PR to `main` and every push to `main`. Newer pushes to the same ref cancel older runs.
+
+| Job | Steps | Fails when |
+|---|---|---|
+| `ruff` | `uv sync --locked`, `ruff check .`, `ruff format --check .` | lint/format errors, or `uv.lock` out of date |
+| `pytest` | `uv sync --locked`, `pytest -q` | any test fails (no tests collected yet is allowed) |
+| `guard` (PRs only) | forbidden-file check, branch-contains-main check, gitleaks over the PR's commits | `.env*` / `storage/` / `.obot_cache/` in the diff, branch behind `main`, or a secret found |
+
+- CI mirrors `scripts/verify.sh`; keep the two in step when either changes.
+- Tests fake GitHub, Anthropic, the embedding model, and the LLM (§11), so CI needs no secrets.
+- When Task 2 adds the DB layer, add a MySQL 8 service container (`utf8mb4`) to `pytest` and a step that runs `alembic upgrade head` on an empty database, so every migration is tested before merge.
+- Repo setting (admin): protect `main` — require a PR and the `ruff`, `pytest`, `guard` checks; block direct pushes and force pushes.
+
+### 16.2 CD (design)
+
+Trigger: push to `main` (a merged PR) after CI passes. Manual re-run via `workflow_dispatch` with an image tag for rollback.
+
+1. **Build** — Docker images with Buildx and the GitHub Actions cache:
+   - `obot-server` (API + background worker; same image, different command) — every deploy.
+   - `obot-embed` (Qwen3-Embedding-4B) and `obot-llm` (vLLM + gemma-4-26b-a4b-it) — only when their Dockerfile or serving config changes (path filter). Model weights are downloaded on the server into a volume, never baked into the image or pulled in CI.
+2. **Push** to GHCR: `ghcr.io/team-aing/obot-server:<git-sha>` plus `:main`. Images never contain `.env` or secrets.
+3. **Deploy** — job bound to the GitHub Environment `production`:
+   - SSH to the server, write the new tag into the compose `.env` image variables, `docker compose pull`.
+   - `docker compose run --rm api alembic upgrade head` (migrations must be backward compatible with the previous release so a rollback does not need a down-migration).
+   - `docker compose up -d`, then poll the API health endpoint until healthy (timeout fails the job).
+4. **Rollback** — re-run the deploy with the previous `<git-sha>` tag.
+
+Secrets:
+- Production secrets live only in the server `.env` (F-17). GitHub holds only deploy access: `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY` (Environment secrets on `production`) and the built-in `GITHUB_TOKEN` for GHCR.
+- Workflows use least-privilege `permissions` (`contents: read`; `packages: write` only in the build job).
+
+### 16.3 Ownership
+
+- CI workflow and `verify.sh`: shared; change through a `chore/` PR.
+- Dockerfiles, compose, CD workflow, server setup: Task 2 (§14 Deploy). Model-server images: Task 1 builds them, Task 2 wires them into compose and CD.
+
+### 16.4 Open questions (ask before implementing CD)
+
+1. Server access: host, SSH user, and whether GitHub-hosted runners may SSH in (firewall) or a self-hosted runner on the server is needed.
+2. Approval: deploy on every merge, or require a manual approval on the `production` environment?
+3. GPU: do the embedding and vLLM servers run on the same host as the API (F-17 says same host), and is there a staging environment?
+4. Health endpoint path for the OBot Server API (not defined in §7).
