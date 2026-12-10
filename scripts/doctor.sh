@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Environment check for the OBot Server harness (docs/spec.md §15, CLAUDE.md "Harness").
-#   bash scripts/doctor.sh          full check, exit 1 if anything required is missing
-#   bash scripts/doctor.sh --quiet  fast offline check for the SessionStart hook:
+#   bash scripts/doctor.sh          full check, exit 1 if anything required is missing.
+#                                   Note: runs `uv sync --locked`, which installs into .venv.
+#   bash scripts/doctor.sh --quiet  fast offline check for the SessionStart hook (tools +
+#                                   2 Claude hook tests):
 #                                   prints only problems, always exits 0
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -62,26 +64,41 @@ if command -v jq >/dev/null; then
     secret="{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"x.py\",\"content\":\"K='$key'\"}}"
     clean='{"tool_name":"Write","tool_input":{"file_path":"x.py","content":"x = 1"}}'
 
-    if jq -e . .claude/settings.json >/dev/null 2>&1; then ok ".claude/settings.json is valid JSON"; else fail ".claude/settings.json is not valid JSON"; fi
+    # quick mode: the two checks that matter (are the Claude hooks really blocking?)
     [ "$(run_hook $hook "$force")" = 2 ] && ok "Claude hook blocks force push" || fail "Claude hook does not block force push" "check .claude/hooks/"
-    [ "$(run_hook $hook "$safe")" = 0 ] && ok "Claude hook allows safe commands" || fail "Claude hook blocks a safe command" "check .claude/hooks/"
     [ "$(run_hook $hook "$secret")" = 2 ] && ok "Claude hook blocks secret writes" || fail "Claude hook does not block secret writes" "check .claude/hooks/"
-    [ "$(run_hook $hook "$clean")" = 0 ] && ok "Claude hook allows clean writes" || fail "Claude hook blocks a clean write" "check .claude/hooks/"
-    codex_denies "$force" && ok "Codex hook blocks force push" || fail "Codex hook does not block force push" "check .codex/hooks/"
-    codex_denies "$safe" && fail "Codex hook blocks a safe command" "check .codex/hooks/" || ok "Codex hook allows safe commands"
+
+    if [ "$QUIET" -eq 0 ]; then
+        jq -e . .claude/settings.json >/dev/null 2>&1 && ok ".claude/settings.json is valid JSON" || fail ".claude/settings.json is not valid JSON"
+        jq -e . .codex/hooks.json >/dev/null 2>&1 && ok ".codex/hooks.json is valid JSON" || fail ".codex/hooks.json is not valid JSON"
+        [ "$(run_hook $hook "$safe")" = 0 ] && ok "Claude hook allows safe commands" || fail "Claude hook blocks a safe command" "check .claude/hooks/"
+        [ "$(run_hook $hook "$clean")" = 0 ] && ok "Claude hook allows clean writes" || fail "Claude hook blocks a clean write" "check .claude/hooks/"
+        codex_denies "$force" && ok "Codex hook blocks force push" || fail "Codex hook does not block force push" "check .codex/hooks/"
+        codex_denies "$secret" && ok "Codex hook blocks secret writes" || fail "Codex hook does not block secret writes" "check .codex/hooks/"
+        codex_denies "$safe" && fail "Codex hook blocks a safe command" "check .codex/hooks/" || ok "Codex hook allows safe commands"
+        codex_denies "$clean" && fail "Codex hook blocks a clean write" "check .codex/hooks/" || ok "Codex hook allows clean writes"
+    fi
 fi
 
-# ── 3. Agents and skills ────────────────────────────────────────────────────
-for f in .claude/agents/*.md .claude/skills/*/SKILL.md .agents/skills/*/SKILL.md; do
-    grep -q '^name:' "$f" || fail "$f has no name: frontmatter"
-done
-ok "agents: $(ls .claude/agents/*.md | wc -l | tr -d ' ') Claude, $(ls .codex/agents/*.toml | wc -l | tr -d ' ') Codex · skills: $(ls -d .claude/skills/*/ | wc -l | tr -d ' ') Claude, $(ls -d .agents/skills/*/ | wc -l | tr -d ' ') Codex"
+# ── 3. Agents, skills, plugin (full mode) ───────────────────────────────────
+count() { local n=0 f; for f in "$@"; do [ -e "$f" ] && n=$((n + 1)); done; echo "$n"; }
 
-plugins="$HOME/.claude/plugins/installed_plugins.json"
-if [ -f "$plugins" ] && grep -q '"superpowers@claude-plugins-official"' "$plugins"; then
-    ok "Superpowers plugin installed"
-else
-    warn "Superpowers plugin not found (Claude Code only)" "/plugin install superpowers@claude-plugins-official"
+if [ "$QUIET" -eq 0 ]; then
+    for f in .claude/agents/*.md .claude/skills/*/SKILL.md .agents/skills/*/SKILL.md; do
+        [ -e "$f" ] || continue
+        [ "$(head -n 1 "$f")" = "---" ] || { fail "$f has no frontmatter"; continue; }
+        front="$(awk 'NR==1{next} /^---$/{exit} {print}' "$f")"
+        printf '%s\n' "$front" | grep -q '^name:' || fail "$f frontmatter has no name:"
+        printf '%s\n' "$front" | grep -q '^description:' || fail "$f frontmatter has no description:"
+    done
+    ok "agents: $(count .claude/agents/*.md) Claude, $(count .codex/agents/*.toml) Codex · skills: $(count .claude/skills/*/SKILL.md) Claude, $(count .agents/skills/*/SKILL.md) Codex"
+
+    plugins="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/installed_plugins.json"
+    if [ -f "$plugins" ] && grep -q '"superpowers@claude-plugins-official"' "$plugins"; then
+        ok "Superpowers plugin installed"
+    else
+        warn "Superpowers plugin not found (Claude Code only)" "/plugin install superpowers@claude-plugins-official"
+    fi
 fi
 
 # ── 4. Full mode only: project and GitHub (slower, may use the network) ─────

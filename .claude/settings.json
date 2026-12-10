@@ -36,10 +36,12 @@
     ],
     "SessionStart": [
       {
+        "matcher": "startup",
         "hooks": [
           {
             "type": "command",
-            "command": ".claude/hooks/sessionStart.sh"
+            "command": ".claude/hooks/sessionStart.sh",
+            "timeout": 15
           }
         ]
       }

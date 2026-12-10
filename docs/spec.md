@@ -20,7 +20,7 @@ Core principles:
 
 - **Keys never go into PRs.** Only key *names* are written to `.env.example`.
 - **Claude / GPT keys never reach OBot.** With `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, answer generation runs inside the user's service with the user's own key. Choosing the OBot LLM (`OBOT_LLM_KEY`, §9.3) is the one opt-in case where questions and retrieved context are sent to OBot for generation.
-- **Minimal footprint on user code.** The only edits to existing user files are 2 router lines in the FastAPI app file, dependency additions, missing key names in `.env.example`, and the `.obot_cache/` entry in `.gitignore`, all idempotent (§9). If no FastAPI app is found, the router file is not touched.
+- **Minimal footprint on user code.** The only edits to existing user files are 2 router lines in the FastAPI app file, dependency additions, missing key names in `.env.example`, the `*.npy` lines in `.gitattributes` (`obot` mode), and the `.obot_cache/` entry in `.gitignore` (`user` mode), all idempotent (§9). If no FastAPI app is found, the router file is not touched.
 - **Outbound calls from the generated chatbot:** embedding (OBot or the user's endpoint) and the answer LLM the user configured (Claude, GPT, or the OBot LLM). Nothing else.
 
 ### 1.1 System components
@@ -332,6 +332,7 @@ See §9 for the exact file set and rules.
 | 422 | `INVALID_FILE` | Unsupported/unparseable file |
 | 429 | `RATE_LIMITED` | Rate/usage limit |
 | 502 | `GITHUB_ERROR` / `LLM_ERROR` | Upstream failure |
+| 503 | `SERVICE_UNAVAILABLE` | A dependency (MySQL) is down — `GET /health` only |
 
 ### 7.2 Endpoint index
 
@@ -380,6 +381,7 @@ Task: **1** = Lee Geonwoo (이건우), **2** = Shin Mingi (신민기). See §14 
 | 39 | GET | `/auth/datagsm/callback` | F-02 | public | ✅ | 2 |
 | 40 | POST | `/github/webhook` | F-14 | GitHub signature | ✅ | 2 |
 | 41 | GET | `/github/app/setup` | F-06 | user | ✅ | 2 |
+| 42 | GET | `/health` | F-17 | public | ✅ | 2 |
 
 ### 7.3 Endpoint details
 
@@ -597,6 +599,10 @@ Both login endpoints accept an optional `next` query param (a relative path only
 // 200
 {"object":"list","data":[{"index":0,"embedding":[0.012,-0.034]}],"model":"obot-embed","usage":{"total_tokens":12}}
 ```
+
+#### Health
+
+**`GET /health`** (public, no session) → `200 {"status":"ok","db":"ok"}`, or `503` with the standard error body (`SERVICE_UNAVAILABLE`) when MySQL is unreachable. Used by the Docker healthcheck and the CD health poll (§16.2). Not to be confused with `/obot/health`, which belongs to the generated code (§9.2).
 
 #### GitHub App
 
@@ -1024,7 +1030,7 @@ Never merge with failing checks, an unresolved high-severity issue, or a conflic
 
 ## 16. CI/CD
 
-**CI gates every PR; CD ships `main` to the single production server (F-17).** CI is implemented (`.github/workflows/ci.yml`). CD is a design: implement it with F-17 once the Dockerfiles exist, and settle §16.4 first.
+**CI gates every PR; CD ships `main` to the single production server (F-17).** CI is implemented (`.github/workflows/ci.yml`). CD is designed and decided (§16.2); implement it with F-17 once the Dockerfiles exist. It can only run once the server in §16.4 exists.
 
 ```
 feature branch ──push──▶ PR ──▶ CI (lint · test · guard) ──▶ code review ──▶ merge to main
@@ -1047,33 +1053,37 @@ Runs on every PR to `main` and every push to `main`. Newer pushes to the same re
 - When Task 2 adds the DB layer, add a MySQL 8 service container (`utf8mb4`) to `pytest` and a step that runs `alembic upgrade head` on an empty database, so every migration is tested before merge.
 - Repo setting (admin): protect `main` — require a PR and the `ruff`, `pytest`, `guard` checks; block direct pushes and force pushes.
 
-### 16.2 CD (design)
+### 16.2 CD (design, decided 2026-12-10)
 
-Trigger: push to `main` (a merged PR) after CI passes. Manual re-run via `workflow_dispatch` with an image tag for rollback.
+Decisions: deploy automatically on every merge to `main` (no manual approval); everything (API, worker, MySQL, Redis, embedding server, vLLM) runs on **one GPU server** with one compose file, no staging for now; deploys run on a **self-hosted GitHub Actions runner on that server**; the health endpoint is `GET /health` (§7.3).
+
+Trigger: push to `main` (a merged PR). The CD workflow waits for the CI workflow on the same commit to succeed (`workflow_run`, conclusion `success`). Manual re-run via `workflow_dispatch` with image tags for rollback.
 The CD workflow uses its own concurrency group with `cancel-in-progress: false`: deploys queue, and a running deploy (possibly mid-migration) is never cancelled.
 
-1. **Build** — Docker images with Buildx and the GitHub Actions cache:
+1. **Build** (GitHub-hosted runner) — Docker images with Buildx and the GitHub Actions cache:
    - `obot-server` (API + background worker; same image, different command) — every deploy.
    - `obot-embed` (Qwen3-Embedding-4B) and `obot-llm` (vLLM + gemma-4-26b-a4b-it) — only when their Dockerfile or serving config changes (path filter). Model weights are downloaded on the server into a volume, never baked into the image or pulled in CI. Pin the model revision and the inference dependencies (torch, transformers, vLLM): F-15 requires the vectors behind `obot-embed-v1` never to change, so a rebuild that changes vectors needs a new model id.
 2. **Push** to GHCR: every image as `ghcr.io/team-aing/<image>:<git-sha>` plus `:main`, where `<git-sha>` is the commit that built it. Model-server images keep their last tag until they are rebuilt. Images never contain `.env` or secrets.
-3. **Deploy** — job bound to the GitHub Environment `production`:
-   - SSH to the server and write the image tags (`OBOT_SERVER_TAG`, `OBOT_EMBED_TAG`, `OBOT_LLM_TAG`) into `deploy.env`, a file that holds no secrets; compose reads it with `--env-file`. Never rewrite the secrets `.env`. Then `docker compose pull`.
+3. **Deploy** (self-hosted runner, labels `self-hosted, obot-prod`; job bound to the GitHub Environment `production` for history, no required reviewers):
+   - Write the image tags (`OBOT_SERVER_TAG`, `OBOT_EMBED_TAG`, `OBOT_LLM_TAG`) into `deploy.env` in the deploy directory, a file that holds no secrets; compose reads it with `--env-file`. Never rewrite the secrets `.env`. Then `docker compose pull`.
    - `docker compose run --rm api alembic upgrade head` (migrations must be backward compatible with the previous release so a rollback does not need a down-migration).
-   - `docker compose up -d`, then poll the API health endpoint until healthy (timeout fails the job).
-4. **Rollback** — re-run the deploy with the previous tags (`deploy.env` keeps the last known-good values as a comment).
+   - `docker compose up -d`, then poll `GET /health` until `200` (timeout fails the job and leaves the previous containers' logs in the job output).
+4. **Rollback** — `workflow_dispatch` with the previous tags (`deploy.env` keeps the last known-good values as a comment). Because deploys are automatic, a bad merge is fixed by rollback or a revert PR, never by pushing to `main`.
+
+Self-hosted runner safety (the repo is public):
+- Only the CD workflow uses the `obot-prod` runner, and only on `push` to `main` / `workflow_dispatch`. CI and anything triggered by `pull_request` run on GitHub-hosted runners only, so code from a PR (or a fork) never executes on the production server.
+- Repo setting: require approval for workflow runs from fork PRs (Settings → Actions → General).
+- The runner runs as a dedicated non-root user in the `docker` group, with read access to the deploy directory and the secrets `.env`, nothing else.
 
 Secrets:
-- Production secrets live only in the server `.env` (F-17). GitHub holds only deploy access: `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY` (Environment secrets on `production`) and the built-in `GITHUB_TOKEN` for GHCR.
+- Production secrets live only in the server `.env` (F-17). GitHub holds no server credentials (the runner connects outbound); GHCR uses the built-in `GITHUB_TOKEN`.
 - Workflows use least-privilege `permissions` (`contents: read`; `packages: write` only in the build job).
 
 ### 16.3 Ownership
 
 - CI workflow and `verify.sh`: shared; change through a `chore/` PR.
-- Dockerfiles, compose, CD workflow, server setup: Task 2 (§14 Deploy). Model-server images: Task 1 builds them, Task 2 wires them into compose and CD.
+- Dockerfiles, compose, CD workflow, runner setup on the server: Task 2 (§14 Deploy). Model-server images: Task 1 builds them, Task 2 wires them into compose and CD. `GET /health`: Task 2 (foundation).
 
-### 16.4 Open questions (ask before implementing CD)
+### 16.4 Still open
 
-1. Server access: host, SSH user, and whether GitHub-hosted runners may SSH in (firewall) or a self-hosted runner on the server is needed.
-2. Approval: deploy on every merge, or require a manual approval on the `production` environment?
-3. GPU: F-17 puts the API and the embedding server on the same host, and §3 serves the OBot LLM (vLLM) "on the OBot server". Does the vLLM server share that host too, and is there a staging environment?
-4. Health endpoint path for the OBot Server API (not defined in §7).
+1. The production server itself: hostname, GPU model / VRAM (both Qwen3-Embedding-4B and gemma-4-26b-a4b-it must fit), and who installs the runner. Needed before the CD workflow can run; the workflow can be written and merged before that.

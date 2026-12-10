@@ -28,7 +28,7 @@ Do not read the whole spec. List the headings (`grep -n "^##" docs/spec.md`) and
 | Build order | §13 |
 | **Task 1 / Task 2 split, handoffs** | §14 |
 | Branch (one per feature) / commit / sync / push / PR / merge | §15 |
-| CI (implemented), CD (design, open questions) | §16 |
+| CI (implemented), CD (decided design: auto-deploy, one GPU server, self-hosted runner, `GET /health`) | §16 |
 
 ## Core rules
 
@@ -37,7 +37,7 @@ Do not read the whole spec. List the headings (`grep -n "^##" docs/spec.md`) and
 - **Stack is fixed:** do not swap or add stack components (§3) without approval.
 - **Claude fills slots with data only.** It never writes code files or changes fixed files. All generated code comes from `templates/obot_rag/fixed/`; Claude's output is validated before rendering (§8).
 - **Keys:** no key value (OBot keys, user keys, GitHub tokens) in commits, PRs, logs, or error messages; log key prefixes only. Only key *names* go into `.env.example`. Claude / GPT keys and user embedding keys never reach OBot; only the opt-in OBot LLM sends questions to OBot (§1, §10).
-- **User repos:** push only to branches starting with `obot/`, never to the base branch. Edits to existing user files stay minimal (2 router lines, dependencies, `.env.example` names, `.gitignore` entry) and idempotent (§1, §4.2, §9).
+- **User repos:** push only to branches starting with `obot/`, never to the base branch. Edits to existing user files stay minimal (2 router lines, dependencies, `.env.example` names, `.gitattributes` `*.npy` lines in `obot` mode, `.gitignore` `.obot_cache/` entry in `user` mode) and idempotent (§1, §4.2, §9).
 - **Ownership:** another user's resource returns 404; state-changing requests need the `X-OBot-CSRF` header (§4).
 - **Text-to-SQL** in generated code runs with a read-only SQLite authorizer (SELECT only, no PRAGMA/ATTACH, row limit), never keyword matching (§8.5).
 - **MySQL:** `utf8mb4`, JSON columns for structured fields, `utf8mb4_bin` for case-sensitive slugs; files and index artifacts never stored in MySQL (§3).
