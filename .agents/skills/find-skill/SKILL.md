@@ -53,7 +53,7 @@ Two cautions come with the semantic search:
 
 - **Never put repo names or anything private in the query.** On free tiers the prompt can be used to
   improve the provider's models and be seen by human reviewers. Describe the capability ("code review
-  for a Kotlin + Spring project"), not where it's going.
+  for a FastAPI project"), not where it's going.
 - Gemini's list is a *claim*, not a directory listing — it can cite a path that doesn't exist. Confirm
   each candidate resolves to a real file before spending time on it.
 
@@ -97,7 +97,7 @@ Rewrite so a reader can't tell it came from outside:
 - **Conventions are this repo's.** Strip the source's commit/PR format, labels, and any AI co-author
   line, and replace them with what this repo states — read `CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`
   and `.claude/rules/*.md` where they exist. The commit and PR format is in
-  `.agents/shared/commit-conventions.md`, which ships with this skill.
+  `docs/spec.md` §15.
 - **No stack assumptions.** If it hardcodes a language, build tool, or branch name, make it detect the
   project instead. A canned `--include="*.kt"` or an `origin/develop` is a bug here, not a detail —
   the skill has to hold up in whatever repo it's installed into.
