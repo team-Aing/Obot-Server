@@ -73,7 +73,7 @@ Core principles:
 | AI | Anthropic SDK, Claude Sonnet — fills template slots (§8) and drafts bot prompts. Uses **OBot's own** `ANTHROPIC_API_KEY` from the server `.env`, never the user's key. | proposed |
 | Embedding | **Qwen3-Embedding-4B**, served as model id `obot-embed-v1` behind an OpenAI-compatible API. Native dim 2560 → truncated to **1024** (MRL) and L2-normalized. Queries get the instruction prefix `Instruct: {query_task}\nQuery:{question}`; documents get no prefix. | ✅ confirmed (dim 1024 proposed) |
 | OBot LLM | **gemma-4-26b-a4b-it**, served by vLLM behind an OpenAI-compatible `POST /llm/v1/chat/completions` on the OBot server. Thinking mode off for chatbot answers. | ✅ confirmed |
-| Tests | `pytest`, `pytest-asyncio`, `httpx.AsyncClient` | proposed |
+| Tests | `pytest`, `pytest-asyncio`, `httpx.AsyncClient`; test DB is in-memory SQLite (`aiosqlite`), MySQL 8 only in CI for migrations (§16.1) | ✅ confirmed (2026-12-11) |
 | Lint/format | `ruff` | proposed |
 | Deploy | Docker, single server (SV) hosting web + embedding server; all production secrets in server `.env` | proposed |
 
@@ -1050,7 +1050,7 @@ Runs on every PR to `main` and every push to `main`. Newer pushes to the same re
 
 - CI runs `scripts/verify.sh` steps 3–6 plus a gitleaks scan (steps 1–2 only matter locally). Keep the two in step when either changes.
 - Tests fake GitHub, Anthropic, the embedding model, and the LLM (§11), so CI needs no secrets.
-- When Task 2 adds the DB layer, add a MySQL 8 service container (`utf8mb4`) to `pytest` and a step that runs `alembic upgrade head` on an empty database, so every migration is tested before merge.
+- `pytest` runs on in-memory SQLite (`aiosqlite`, test-only). The same job starts a MySQL 8 service container and runs `alembic upgrade head` → `downgrade base` → `upgrade head` on the empty database, so every migration is proven on MySQL before merge. A test also checks that the migration chain matches the models.
 - Repo setting (admin): protect `main` — require a PR and the `ruff`, `pytest`, `guard` checks; block direct pushes and force pushes.
 
 ### 16.2 CD (design, decided 2026-12-10)

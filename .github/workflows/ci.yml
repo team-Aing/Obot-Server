@@ -31,6 +31,17 @@ jobs:
   test:
     name: pytest
     runs-on: ubuntu-latest
+    services:
+      # pytest uses in-memory SQLite; this MySQL only proves the migrations (spec §16.1)
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: obot
+          MYSQL_DATABASE: obot
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pobot"
+          --health-interval=5s --health-timeout=5s --health-retries=20
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
@@ -39,6 +50,13 @@ jobs:
       - run: uv sync --locked
       # exit 5 = no tests collected yet; any other failure fails the job
       - run: uv run pytest -q || [ $? -eq 5 ]
+      - name: Alembic upgrade/downgrade on empty MySQL 8
+        env:
+          DATABASE_URL: mysql+asyncmy://root:obot@127.0.0.1:3306/obot?charset=utf8mb4
+        run: |
+          uv run alembic upgrade head
+          uv run alembic downgrade base
+          uv run alembic upgrade head
 
   guard:
     name: guard
