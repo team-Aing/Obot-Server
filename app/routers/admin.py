@@ -5,11 +5,12 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
 from app.auth import require_admin
-from app.db import get_session
+from app.db import Base, get_session
 from app.errors import ErrorRes
 from app.models import Bot, Document, PullRequest, Rag, UsageRecord, User, utcnow
 from app.schemas import UtcDatetime
@@ -55,7 +56,7 @@ class RecentRes(BaseModel):
     bots: list[RecentBot]
 
 
-def _user_label() -> object:
+def _user_label() -> ColumnElement[str]:
     # DataGSM-only accounts have no GitHub login
     return func.coalesce(User.github_login, User.name)
 
@@ -69,7 +70,7 @@ async def stats(
         utcnow() - timedelta(days=PERIOD_DAYS[period]) if period in PERIOD_DAYS else None
     )
 
-    async def count(model, column) -> int:
+    async def count(model: type[Base], column: InstrumentedAttribute[datetime]) -> int:
         q = select(func.count()).select_from(model)
         if since is not None:
             q = q.where(column >= since)
@@ -77,7 +78,8 @@ async def stats(
 
     tokens = select(func.coalesce(func.sum(UsageRecord.tokens), 0))
     if since is not None:
-        tokens = tokens.where(UsageRecord.day >= since.date())
+        # usage is per day: 7d = the last 7 calendar days including today
+        tokens = tokens.where(UsageRecord.day > since.date())
 
     return StatsRes(
         period=period,

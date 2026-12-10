@@ -103,7 +103,15 @@ async def test_stats_counts_by_period(db, admin_client):
         "pull_requests": 1,
         "embedding_tokens": 1000,
     }
-    assert (month["rags"], month["documents"], month["embedding_tokens"]) == (2, 3, 2000)
+    assert month == {
+        "period": "30d",
+        "users": 2,
+        "rags": 2,
+        "documents": 3,
+        "bots": 2,
+        "pull_requests": 2,
+        "embedding_tokens": 2000,
+    }
     assert (total["rags"], total["documents"], total["bots"], total["pull_requests"]) == (
         3,
         4,
@@ -168,3 +176,14 @@ async def test_recent_limit_and_datagsm_user_label(db, client):
     for bad in (0, 51):
         res = await signed.client.get("/admin/recent", params={"limit": bad})
         assert res.status_code == 400
+
+
+async def test_recent_includes_unnamed_draft(db, admin_client):
+    owner = await make_user(db, login="lkw-k")
+    db.add(Rag(rag_id=new_id("rag_"), user_id=owner.user_id, embedding_mode="user"))
+    await db.commit()
+
+    rags = (await admin_client.client.get("/admin/recent")).json()["rags"]
+    assert rags[0]["name"] is None
+    assert rags[0]["document_count"] == 0
+    assert rags[0]["embedding_mode"] == "user"
