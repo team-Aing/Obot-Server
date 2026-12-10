@@ -19,9 +19,9 @@
 Core principles:
 
 - **Keys never go into PRs.** Only key *names* are written to `.env.example`.
-- **LLM keys never reach OBot.** Answer generation runs inside the user's service with the user's own LLM key.
-- **Minimal footprint on user code.** The only edits to existing user files are 2 router lines in the FastAPI app file plus dependency additions. If no FastAPI app is found, user code is not touched at all.
-- **The only outbound call from the generated chatbot is embedding** (when the OBot embedding mode is used).
+- **Claude / GPT keys never reach OBot.** With `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, answer generation runs inside the user's service with the user's own key. Choosing the OBot LLM (`OBOT_LLM_KEY`, §9.3) is the one opt-in case where questions and retrieved context are sent to OBot for generation.
+- **Minimal footprint on user code.** The only edits to existing user files are 2 router lines in the FastAPI app file, dependency additions, missing key names in `.env.example`, and the `.obot_cache/` entry in `.gitignore`, all idempotent (§9). If no FastAPI app is found, the router file is not touched.
+- **Outbound calls from the generated chatbot:** embedding (OBot or the user's endpoint) and the answer LLM the user configured (Claude, GPT, or the OBot LLM). Nothing else.
 
 ### 1.1 System components
 

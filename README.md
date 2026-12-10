@@ -255,11 +255,14 @@ OBot Server 개발 환경입니다. 규칙은 [`CLAUDE.md`](./CLAUDE.md), 동작
 
 **준비물:** [uv](https://docs.astral.sh/uv/), [GitHub CLI](https://cli.github.com/), `jq` (Claude Code 훅용), Claude Code 플러그인 `/plugin install superpowers@claude-plugins-official`
 
+새 컴퓨터에서는 먼저 Claude Code(또는 Codex)에 **"세팅 확인해줘"** 라고 하거나 `bash scripts/doctor.sh`를 실행하세요. 도구 · 훅 · 에이전트 · 스킬 · uv · GitHub 로그인이 실제로 동작하는지 점검하고, 안 되는 항목은 고치는 명령을 알려줍니다. Claude Code는 세션을 시작할 때마다 이 점검을 자동으로 돌립니다.
+
 ```bash
 uv sync                    # Python 3.12 + 개발 도구 설치
 uv run pytest -q
 uv run ruff check . && uv run ruff format --check .
 bash scripts/verify.sh     # 푸시 전 검사
+bash scripts/doctor.sh     # 환경 점검
 ```
 
 **작업 흐름 (spec §15):** 기능 하나 = 브랜치 하나 = PR 하나

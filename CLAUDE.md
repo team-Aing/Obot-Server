@@ -36,7 +36,7 @@ Do not read the whole spec. List the headings (`grep -n "^##" docs/spec.md`) and
 - **Done means tested:** a feature is done when its §6 acceptance criteria have tests.
 - **Stack is fixed:** do not swap or add stack components (§3) without approval.
 - **Claude fills slots with data only.** It never writes code files or changes fixed files. All generated code comes from `templates/obot_rag/fixed/`; Claude's output is validated before rendering (§8).
-- **Keys:** no key value (OBot keys, user keys, GitHub tokens) in commits, PRs, logs, or error messages; log key prefixes only. Only key *names* go into `.env.example`. User LLM and embedding keys never reach OBot (§1, §10).
+- **Keys:** no key value (OBot keys, user keys, GitHub tokens) in commits, PRs, logs, or error messages; log key prefixes only. Only key *names* go into `.env.example`. Claude / GPT keys and user embedding keys never reach OBot; only the opt-in OBot LLM sends questions to OBot (§1, §10).
 - **User repos:** push only to branches starting with `obot/`, never to the base branch. Edits to existing user files stay minimal (2 router lines, dependencies, `.env.example` names, `.gitignore` entry) and idempotent (§1, §4.2, §9).
 - **Ownership:** another user's resource returns 404; state-changing requests need the `X-OBot-CSRF` header (§4).
 - **Text-to-SQL** in generated code runs with a read-only SQLite authorizer (SELECT only, no PRAGMA/ATTACH, row limit), never keyword matching (§8.5).
@@ -67,12 +67,14 @@ uv sync                         # install Python 3.12 + dev tools from uv.lock
 uv run pytest -q
 uv run ruff check . && uv run ruff format --check .
 bash scripts/verify.sh          # pre-push checks (§15.4)
+bash scripts/doctor.sh          # harness / environment check (tools, hooks, agents, uv, gh)
 ```
 
 ## Harness
 
 - Plugin: **Superpowers** is enabled in `.claude/settings.json`. Each developer installs it once: `/plugin install superpowers@claude-plugins-official`. Use its skills for brainstorming, planning, TDD, and debugging. Superpowers is Claude Code only; Codex has no equivalent, so plan and debug there without a skill.
-- Project skills: `commit` (§15.2), `push` (§15.3–15.4), `pr` (§15.5–15.6, runs the `code-reviewer` agent and merges), `test`, `write-test`, `review-diff`, `refactor-safely`, `security-checklist`, `api-design`, `docker`, `handle-feedback`, `resolve-reviews`, `find-skill`.
+- Project skills: `commit` (§15.2), `push` (§15.3–15.4), `pr` (§15.5–15.6, runs the `code-reviewer` agent and merges), `test`, `write-test`, `review-diff`, `refactor-safely`, `security-checklist`, `api-design`, `docker`, `handle-feedback`, `resolve-reviews`, `find-skill`, `setup-check` (runs `scripts/doctor.sh`).
 - Agents: `code-reviewer`, `contradiction-finder`, `doc-polisher`, `prompt-polisher`, `web-researcher`.
-- Hooks (`.claude/hooks/`) block irreversible commands (force push, `reset --hard`, …) and secrets in files or printed from `.env`. They need `jq` on `PATH`; without it they silently allow everything.
+- Hooks (`.claude/hooks/`) block irreversible commands (force push, `reset --hard`, …) and secrets in files or printed from `.env`. They need `jq` on `PATH`; without it they silently allow everything. A `SessionStart` hook runs `scripts/doctor.sh --quiet` and reports problems (missing jq, broken hooks) at the start of every session: if it reports any, tell the user before doing other work.
+- New machine or "check the setup": use the `setup-check` skill. Shell scripts are pinned to LF in `.gitattributes` so hooks work on Windows clones.
 - `.agents/` and `.codex/` hold the same harness for Codex; they are maintained separately from `.claude/`.
