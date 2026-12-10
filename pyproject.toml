@@ -4,10 +4,17 @@ version = "0.1.0"
 description = "OBot Server: turns documents into a RAG chatbot delivered as a GitHub PR"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
-dependencies = []
+dependencies = [
+    "alembic>=1.20.1",
+    "asyncmy>=0.3.0",
+    "fastapi>=0.167.0",
+    "sqlalchemy[asyncio]>=2.1.10",
+]
 
 [dependency-groups]
 dev = [
+    "aiosqlite>=0.22.1",
+    "httpx>=0.29.0",
     "pytest>=8",
     "pytest-asyncio>=0.24",
     "ruff>=0.8",
@@ -26,8 +33,14 @@ select = ["E", "F", "W", "I", "B", "UP", "S", "ASYNC"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]
+"migrations/versions/**" = ["E501", "W291"]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI's Depends()/Query() defaults are evaluated per request, not shared
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.File", "fastapi.Form"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

@@ -64,7 +64,8 @@ Never `--force` push, never `--no-verify`, never merge with failing checks, an o
 
 ```bash
 uv sync                         # install Python 3.12 + dev tools from uv.lock
-uv run pytest -q
+uv run pytest -q                # in-memory SQLite; no MySQL needed locally
+uv run alembic upgrade head     # apply migrations to DATABASE_URL (MySQL 8)
 uv run ruff check . && uv run ruff format --check .
 bash scripts/verify.sh          # pre-push checks (§15.4)
 bash scripts/doctor.sh          # harness / environment check (tools, hooks, agents, uv, gh)

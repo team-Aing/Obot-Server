@@ -1,0 +1,191 @@
+"""ORM models for spec §5.1. MySQL rules (§3): utf8mb4 tables, JSON for structured fields,
+utf8mb4_bin for case-sensitive slugs, no files in the DB (only a path + content hash)."""
+
+import secrets
+from datetime import UTC, date, datetime
+from typing import Any
+
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.dialects import mysql
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db import Base
+
+TABLE_ARGS = {"mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_0900_ai_ci"}
+
+
+def utcnow() -> datetime:
+    """Naive UTC: MySQL DATETIME has no zone. Responses use `UtcDatetime` (app.schemas)."""
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+def new_id(prefix: str) -> str:
+    return f"{prefix}{secrets.token_hex(6)}"
+
+
+def ts() -> DateTime:
+    """Microsecond timestamps on MySQL too (DATETIME defaults to whole seconds there)."""
+    return DateTime().with_variant(mysql.DATETIME(fsp=6), "mysql")
+
+
+def bin_str(length: int) -> String:
+    """Case-sensitive string: utf8mb4_bin on MySQL, plain elsewhere (tests run on SQLite)."""
+    return String(length).with_variant(mysql.VARCHAR(length, collation="utf8mb4_bin"), "mysql")
+
+
+class User(Base):
+    __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint(
+            "github_id IS NOT NULL OR datagsm_id IS NOT NULL", name="ck_users_identity"
+        ),
+        TABLE_ARGS,
+    )
+
+    user_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    github_id: Mapped[int | None] = mapped_column(BigInteger, unique=True)
+    github_login: Mapped[str | None] = mapped_column(String(64))
+    datagsm_id: Mapped[str | None] = mapped_column(String(64), unique=True)
+    name: Mapped[str] = mapped_column(String(255))
+    avatar_url: Mapped[str | None] = mapped_column(String(512))
+    role: Mapped[str] = mapped_column(String(16), default="user")  # user | admin
+    is_new: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(ts(), default=utcnow)
+
+
+class UserSession(Base):
+    """Server-side session (§4.2). Only the SHA-256 of the cookie value is stored."""
+
+    __tablename__ = "sessions"
+    __table_args__ = TABLE_ARGS
+
+    session_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.user_id", ondelete="CASCADE"))
+    csrf_token: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(ts(), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(ts())
+
+
+class Rag(Base):
+    __tablename__ = "rags"
+    __table_args__ = (UniqueConstraint("user_id", "name", name="uq_rags_user_name"), TABLE_ARGS)
+
+    rag_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.user_id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str | None] = mapped_column(String(100))  # set at wizard ② (F-05)
+    status: Mapped[str] = mapped_column(String(20), default="draft")
+    embedding_mode: Mapped[str] = mapped_column(String(8))  # obot | user
+    embedding_provider: Mapped[str | None] = mapped_column(String(100))
+    embedding_model: Mapped[str | None] = mapped_column(String(200))
+    target: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(ts(), default=utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(ts(), default=utcnow, onupdate=utcnow)
+
+
+class Document(Base):
+    __tablename__ = "documents"
+    __table_args__ = (UniqueConstraint("rag_id", "slug", name="uq_documents_rag_slug"), TABLE_ARGS)
+
+    doc_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    rag_id: Mapped[str] = mapped_column(ForeignKey("rags.rag_id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    slug: Mapped[str] = mapped_column(bin_str(100))
+    filename: Mapped[str] = mapped_column(String(255))
+    format: Mapped[str] = mapped_column(String(8))  # json | jsonl | csv
+    records: Mapped[int] = mapped_column(Integer, default=0)
+    fields: Mapped[list[str]] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String(16), default="processing")
+    progress: Mapped[int] = mapped_column(Integer, default=0)
+    changed: Mapped[bool] = mapped_column(Boolean, default=False)
+    error: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    storage_path: Mapped[str | None] = mapped_column(String(512))
+    content_hash: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(ts(), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(ts(), default=utcnow, onupdate=utcnow)
+
+
+class Bot(Base):
+    __tablename__ = "bots"
+    __table_args__ = (UniqueConstraint("rag_id", "slug", name="uq_bots_rag_slug"), TABLE_ARGS)
+
+    bot_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.user_id", ondelete="CASCADE"), index=True
+    )
+    rag_id: Mapped[str] = mapped_column(ForeignKey("rags.rag_id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    slug: Mapped[str] = mapped_column(bin_str(100))
+    doc_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    role: Mapped[str | None] = mapped_column(Text)
+    tone: Mapped[str | None] = mapped_column(String(100))
+    language: Mapped[str | None] = mapped_column(String(32))
+    system_prompt: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(16), default="draft")
+    pr_number: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(ts(), default=utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(ts(), default=utcnow, onupdate=utcnow)
+
+
+class PullRequest(Base):
+    __tablename__ = "pull_requests"
+    __table_args__ = TABLE_ARGS
+
+    pr_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    rag_id: Mapped[str] = mapped_column(ForeignKey("rags.rag_id", ondelete="CASCADE"), index=True)
+    type: Mapped[str] = mapped_column(String(8))  # create | update | bot
+    bot_id: Mapped[str | None] = mapped_column(ForeignKey("bots.bot_id", ondelete="SET NULL"))
+    status: Mapped[str] = mapped_column(String(16), default="creating")
+    number: Mapped[int | None] = mapped_column(Integer)
+    url: Mapped[str | None] = mapped_column(String(512))
+    branch: Mapped[str] = mapped_column(bin_str(255))
+    progress: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    files: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    # what this PR carries, so the merge webhook (§5.2) updates exactly these
+    doc_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    bot_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    mergeable: Mapped[bool | None] = mapped_column(Boolean)
+    error: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(ts(), default=utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(ts(), default=utcnow, onupdate=utcnow)
+
+
+class ApiKey(Base):
+    """Per-RAG OBot embed key (§12.0). `key_hash` serves lookups; `key_encrypted` allows re-copy."""
+
+    __tablename__ = "api_keys"
+    __table_args__ = TABLE_ARGS
+
+    key_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    rag_id: Mapped[str] = mapped_column(ForeignKey("rags.rag_id", ondelete="CASCADE"), index=True)
+    env_name: Mapped[str] = mapped_column(String(32), default="OBOT_EMBED_KEY")
+    prefix: Mapped[str] = mapped_column(String(32))
+    key_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    key_encrypted: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(ts(), default=utcnow)
+    revoked_at: Mapped[datetime | None] = mapped_column(ts())
+
+
+class UsageRecord(Base):
+    __tablename__ = "usage_records"
+    __table_args__ = TABLE_ARGS
+
+    key_id: Mapped[str] = mapped_column(
+        ForeignKey("api_keys.key_id", ondelete="CASCADE"), primary_key=True
+    )
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    requests: Mapped[int] = mapped_column(BigInteger, default=0)
+    tokens: Mapped[int] = mapped_column(BigInteger, default=0)
