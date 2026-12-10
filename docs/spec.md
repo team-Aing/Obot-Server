@@ -234,9 +234,10 @@ Static content served by the web client. Server: no work beyond auth endpoints.
 - FastAPI detection: find the file that instantiates `FastAPI()` (e.g. `app/main.py`). `null` if not found.
 - `GET /github/repos/{owner}/{repo}/branches` lists branches.
 - `PUT /rags/{id}/target` saves `repo`, `base_branch`, `head_branch` (default `obot/{romanized-name}`), `auto_router`.
+  - Draft only (else 400). The RAG needs a name first (F-05) unless `head_branch` is given. `head_branch` must match `obot/{slug}` and never equal `base_branch`; `base_branch` must exist (else 400). A repo the GitHub App cannot reach is treated like no write permission (403).
   - If `fastapi_app` is `null`, force `auto_router=false` (PR contains only `obot_rag/` + dependencies; user adds the 2 lines manually).
   - No write permission → 403.
-  - **One RAG per repo:** if any other OBot RAG (from any user) already targets this repo → `409 CONFLICT` (checked after the 403 write-permission check). If it is the user's own RAG, they add documents to it instead; a second OBot user in the same repo is not supported in MVP. The generated code reads a single `OBOT_EMBED_KEY` / `EMBED_*` set, so two RAGs in one repo cannot both work (§9.3). The error does not reveal the other RAG's owner or name. When a RAG holds a repo and how the hold is released are open (§12.0.1).
+  - **One RAG per repo:** if any other OBot RAG (from any user) already targets this repo → `409 CONFLICT` (checked after the 403 write-permission check). If it is the user's own RAG, they add documents to it instead; a second OBot user in the same repo is not supported in MVP. The generated code reads a single `OBOT_EMBED_KEY` / `EMBED_*` set, so two RAGs in one repo cannot both work (§9.3). The error does not reveal the other RAG's owner or name. **Hold:** a RAG holds its repo from the moment its target is saved, in any status, keyed by the GitHub repo id (`rags.target_repo_id`, unique; survives renames and case changes). The hold is released by saving a different target (draft only), deleting the draft RAG, or deleting the account. A merged RAG keeps its repo.
   - **Public repo warning:** the PR commits the user's normalized records (`records.jsonl`, `chunks.jsonl`) into the repo. If the target repo is public, the response includes `"public_repo": true` and the client must show "your documents will be public". PR creation then requires `"confirm_public": true` in the body (else 400).
 
 ### F-07 RAG wizard ④ — summary, env, PR ✅
@@ -835,7 +836,7 @@ The generated code picks the answer LLM by which key is set.
 | Document slug | From filename |
 | Slug collisions | Unique per target repo; auto-rename before first merge, 409 after (§5.3) |
 | Rate / usage limits | Embedding and OBot LLM limits per key (requests/min, tokens/day, free tier) are set after testing, before release (decided 2026-12-11). Build the env-configured mechanism; no limit is enforced until values are set |
-| RAGs per repo | One RAG per target repo (option A, decided 2026-12-11). `PUT /rags/{id}/target` returns 409 if another RAG targets it; add documents to that RAG instead (F-06) |
+| RAGs per repo | One RAG per target repo (option A, decided 2026-12-11). Hold from target save in any status, unique GitHub repo id, released by target change / draft delete / account delete (F-06). `PUT /rags/{id}/target` returns 409 if another RAG targets it; add documents to that RAG instead (F-06) |
 | GitHub App permissions | Minimum for PRs: `contents: write`, `pull_requests: write`, `metadata: read` |
 | User embedding | Any OpenAI-compatible endpoint, user's responsibility; OBot keeps no provider list |
 | User-mode embedding timing | At user service startup, cached locally |
@@ -849,7 +850,6 @@ The generated code picks the answer LLM by which key is set.
 1. **OBot LLM key:** same value as `OBOT_EMBED_KEY` or a separately issued key? (The model and API shape are decided; limits are set before release, §12.0.)
 2. **DataGSM API details:** OAuth endpoint URLs, scopes, and which profile fields to map to `name` / `avatar_url`. Check DataGSM's docs.
 3. **PR branch default:** settings `pr_branch` (`obot/setup`) vs wizard default `obot/{romanized-name}`. Use the setting as a prefix? (Settings are not MVP; use the wizard default for now.)
-4. **Repo hold for one-RAG-per-repo (F-06):** when does a RAG hold a repo (saved target in any status, or only once a PR exists?), and what releases it (target change, draft delete, account deletion, merged RAG removal)? How is uniqueness enforced atomically (normalized `target_repo` column or GitHub repo id with a unique key; repo names are case-insensitive and can be renamed)? Ask before implementing `PUT /rags/{id}/target` (#13).
 
 ### 12.1 README inconsistencies (fixed 2026-12-10)
 

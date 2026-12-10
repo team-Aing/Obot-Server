@@ -80,7 +80,11 @@ class UserSession(Base):
 
 class Rag(Base):
     __tablename__ = "rags"
-    __table_args__ = (UniqueConstraint("user_id", "name", name="uq_rags_user_name"), TABLE_ARGS)
+    __table_args__ = (
+        UniqueConstraint("user_id", "name", name="uq_rags_user_name"),
+        UniqueConstraint("target_repo_id", name="uq_rags_target_repo_id"),
+        TABLE_ARGS,
+    )
 
     rag_id: Mapped[str] = mapped_column(String(32), primary_key=True)
     user_id: Mapped[str] = mapped_column(
@@ -92,6 +96,8 @@ class Rag(Base):
     embedding_provider: Mapped[str | None] = mapped_column(String(100))
     embedding_model: Mapped[str | None] = mapped_column(String(200))
     target: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    # one RAG per repo (F-06): GitHub repo id of the saved target; unique, so the DB settles races
+    target_repo_id: Mapped[int | None] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = mapped_column(ts(), default=utcnow, index=True)
     updated_at: Mapped[datetime] = mapped_column(ts(), default=utcnow, onupdate=utcnow)
 
