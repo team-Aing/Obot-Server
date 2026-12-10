@@ -10,6 +10,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Computed,
     Date,
     DateTime,
     ForeignKey,
@@ -167,7 +168,10 @@ class ApiKey(Base):
     """Per-RAG OBot embed key (§12.0). `key_hash` serves lookups; `key_encrypted` allows re-copy."""
 
     __tablename__ = "api_keys"
-    __table_args__ = TABLE_ARGS
+    __table_args__ = (
+        UniqueConstraint("active_rag_id", name="uq_api_keys_active_rag_id"),
+        TABLE_ARGS,
+    )
 
     key_id: Mapped[str] = mapped_column(String(32), primary_key=True)
     rag_id: Mapped[str] = mapped_column(ForeignKey("rags.rag_id", ondelete="CASCADE"), index=True)
@@ -177,6 +181,11 @@ class ApiKey(Base):
     key_encrypted: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(ts(), default=utcnow)
     revoked_at: Mapped[datetime | None] = mapped_column(ts())
+    # rag_id while active, NULL once revoked: the unique index allows one active key per RAG (§5.1)
+    active_rag_id: Mapped[str | None] = mapped_column(
+        String(32),
+        Computed("CASE WHEN revoked_at IS NULL THEN rag_id END", persisted=True),
+    )
 
 
 class UsageRecord(Base):

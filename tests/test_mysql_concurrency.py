@@ -1,0 +1,80 @@
+"""Races SQLite cannot show (it ignores FOR UPDATE). Runs only when OBOT_TEST_MYSQL_URL points at a
+migrated MySQL 8 (CI sets it after `alembic upgrade head`)."""
+
+import asyncio
+import os
+from collections.abc import AsyncIterator
+
+import httpx
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from app.db import get_session
+from app.main import create_app
+from app.models import ApiKey, Rag
+from tests.conftest import make_user, sign_in
+
+MYSQL_URL = os.environ.get("OBOT_TEST_MYSQL_URL", "")
+pytestmark = pytest.mark.skipif(not MYSQL_URL, reason="needs OBOT_TEST_MYSQL_URL (CI MySQL)")
+
+
+@pytest.fixture
+async def mysql_maker() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    engine = create_async_engine(MYSQL_URL, isolation_level="READ COMMITTED")
+    yield async_sessionmaker(engine, expire_on_commit=False)
+    await engine.dispose()
+
+
+@pytest.fixture
+async def mysql_client(mysql_maker) -> AsyncIterator[httpx.AsyncClient]:
+    app = create_app()
+
+    async def _session() -> AsyncIterator[AsyncSession]:
+        async with mysql_maker() as s:
+            yield s
+
+    app.dependency_overrides[get_session] = _session
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        async with mysql_maker() as db:
+            await sign_in(db, c, await make_user(db, login=f"race-{os.getpid()}-{id(c)}"))
+        yield c
+
+
+async def _active(mysql_maker, rag_id: str) -> int:
+    async with mysql_maker() as db:
+        q = select(ApiKey).where(ApiKey.rag_id == rag_id, ApiKey.revoked_at.is_(None))
+        return len((await db.execute(q)).scalars().all())
+
+
+async def test_concurrent_mode_changes_keep_exactly_one_active_key(mysql_client, mysql_maker):
+    c = mysql_client
+    rag_id = (
+        await c.post("/rags", json={"embedding_mode": "user", "provider": "p", "model": "m"})
+    ).json()["rag_id"]
+
+    # double-click: two user → obot switches at once must issue one key, not two
+    results = await asyncio.gather(
+        *(c.put(f"/rags/{rag_id}/embedding", json={"embedding_mode": "obot"}) for _ in range(5))
+    )
+    assert [r.status_code for r in results] == [200] * 5
+    assert await _active(mysql_maker, rag_id) == 1
+
+    # mixed switches: the final mode and the key state must agree
+    bodies = [
+        {"embedding_mode": "user", "provider": "p", "model": "m"},
+        {"embedding_mode": "obot"},
+    ] * 3
+    results = await asyncio.gather(*(c.put(f"/rags/{rag_id}/embedding", json=b) for b in bodies))
+    assert {r.status_code for r in results} == {200}
+    async with mysql_maker() as db:
+        mode = (await db.get(Rag, rag_id)).embedding_mode
+    assert await _active(mysql_maker, rag_id) == (1 if mode == "obot" else 0)
+
+
+async def test_concurrent_creates_do_not_deadlock(mysql_client):
+    results = await asyncio.gather(
+        *(mysql_client.post("/rags", json={"embedding_mode": "obot"}) for _ in range(8))
+    )
+    assert [r.status_code for r in results] == [201] * 8

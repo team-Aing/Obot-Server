@@ -53,7 +53,7 @@ class EmbeddingRes(BaseModel):
 
 
 async def _apply_embedding(db: AsyncSession, rag: Rag, req: ObotEmbedding | UserEmbedding) -> None:
-    """Set the mode; `obot` gets a key if it has none, leaving `obot` revokes it (F-04)."""
+    """Set the mode on a locked RAG; `obot` gets a key if it has none, leaving it revokes (F-04)."""
     if isinstance(req, UserEmbedding):
         rag.embedding_provider, rag.embedding_model = req.provider, req.model
         await keys.revoke_keys(db, rag.rag_id)
@@ -71,9 +71,12 @@ async def create_rag(
     db: AsyncSession = Depends(get_session),
 ) -> RagRes:
     rag = Rag(rag_id=new_id("rag_"), user_id=user.user_id, embedding_mode=req.embedding_mode)
+    if isinstance(req, UserEmbedding):
+        rag.embedding_provider, rag.embedding_model = req.provider, req.model
     db.add(rag)
     await db.flush()
-    await _apply_embedding(db, rag, req)
+    if rag.embedding_mode == "obot":
+        await keys.issue_key(db, rag.rag_id)  # a new RAG has no keys: no lookup, no lock needed
     await db.commit()
     return RagRes(rag_id=rag.rag_id, status=rag.status, embedding_mode=rag.embedding_mode)
 
@@ -91,9 +94,7 @@ async def change_embedding(
     db: AsyncSession = Depends(get_session),
 ) -> EmbeddingRes:
     rag = await get_owned_rag(db, rag_id, user)
-    # Row lock: concurrent mode changes must not leave 0 or 2 active keys (§5.1). SQLite (tests)
-    # ignores FOR UPDATE, so this race is only visible on MySQL.
-    await db.refresh(rag, with_for_update=True)
+    await keys.lock_rag(db, rag)  # serializes mode changes: never 0 or 2 active keys
     if rag.status != "draft":
         raise ApiError(400, "VALIDATION_ERROR", "초안 상태에서만 임베딩 방식을 바꿀 수 있어요")
     await _apply_embedding(db, rag, req)

@@ -144,9 +144,18 @@ async def test_change_embedding_draft_only(db, user_client):
     rag = await db.get(Rag, rag_id)
     rag.status = "merged"
     await db.commit()
-    res = await c.put(f"/rags/{rag_id}/embedding", json={"embedding_mode": "obot"})
+    res = await c.put(
+        f"/rags/{rag_id}/embedding",
+        json={"embedding_mode": "user", "provider": "p", "model": "m"},
+    )
     assert res.status_code == 400
     assert res.json()["error"]["code"] == "VALIDATION_ERROR"
+    # nothing changed: same mode, key still active
+    rag = await db.get(Rag, rag_id)
+    await db.refresh(rag)
+    assert rag.embedding_mode == "obot"
+    (key,) = await _keys(db, rag_id)
+    assert key.revoked_at is None
 
 
 async def test_change_embedding_other_users_rag_is_404(db, client, user_client):
@@ -162,3 +171,32 @@ async def test_change_embedding_other_users_rag_is_404(db, client, user_client):
 async def test_verify_embed_key_rejects_garbage(db):
     assert await keys.verify_embed_key(db, "sk-not-ours") is None
     assert await keys.verify_embed_key(db, "obk_live_unknown") is None
+
+
+async def test_obot_user_obot_round_trip_issues_a_fresh_key(db, user_client):
+    c = user_client.client
+    rag_id = await _create(c)
+    (first,) = await _keys(db, rag_id)
+    user_body = {"embedding_mode": "user", "provider": "p", "model": "m"}
+    assert (await c.put(f"/rags/{rag_id}/embedding", json=user_body)).status_code == 200
+    assert (
+        await c.put(f"/rags/{rag_id}/embedding", json={"embedding_mode": "obot"})
+    ).status_code == 200
+
+    rows = await _keys(db, rag_id)
+    active = [k for k in rows if k.revoked_at is None]
+    assert len(rows) == 2 and len(active) == 1
+    assert active[0].key_id != first.key_id
+    assert await keys.active_key(db, rag_id) is not None
+
+
+async def test_db_allows_only_one_active_key_per_rag(db, user_client):
+    from sqlalchemy.exc import IntegrityError
+
+    rag_id = await _create(user_client.client)
+    with pytest.raises(IntegrityError):
+        await keys.issue_key(db, rag_id)  # a second active key without revoking
+    await db.rollback()
+    await keys.revoke_keys(db, rag_id)
+    await keys.issue_key(db, rag_id)  # fine once the old one is revoked
+    await db.commit()

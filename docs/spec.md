@@ -81,6 +81,7 @@ Core principles:
 - Charset/collation: `utf8mb4` / `utf8mb4_0900_ai_ci` for every table (Korean names, emoji-safe).
 - Structured fields (`target`, `doc_ids`, `progress`, `files`, `error`) use MySQL `JSON` columns.
 - Uniqueness that is case-sensitive (slugs, branch names) uses a binary collation (`utf8mb4_bin`) on that column.
+- Connections use `READ COMMITTED` isolation, so a read after taking a row lock (`SELECT … FOR UPDATE`) sees rows committed meanwhile, and no gap locks deadlock "check then insert". Invariants that must hold under concurrency are also enforced by the DB (e.g. one active key per RAG via a unique generated column).
 - Large uploaded files and index artifacts are **not** stored in MySQL — store them on disk/object storage and keep only the path + content hash in the DB.
 
 ---
@@ -1051,7 +1052,7 @@ Runs on every PR to `main` and every push to `main`. Newer pushes to the same re
 
 - CI runs `scripts/verify.sh` steps 3–6 plus a gitleaks scan (steps 1–2 only matter locally). Keep the two in step when either changes.
 - Tests fake GitHub, Anthropic, the embedding model, and the LLM (§11), so CI needs no secrets.
-- `pytest` runs on in-memory SQLite (`aiosqlite`, test-only). The same job starts a MySQL 8 service container and runs `alembic upgrade head` → `downgrade base` → `upgrade head` on the empty database, so every migration is proven on MySQL before merge. A test also checks that the migration chain matches the models.
+- `pytest` runs on in-memory SQLite (`aiosqlite`, test-only). The same job starts a MySQL 8 service container and runs `alembic upgrade head` → `downgrade base` → `upgrade head` on the empty database, so every migration is proven on MySQL before merge. A test also checks that the migration chain matches the models, and `tests/test_mysql_concurrency.py` runs races against that MySQL (`OBOT_TEST_MYSQL_URL`).
 - Repo setting (admin): protect `main` — require a PR and the `ruff`, `pytest`, `guard` checks; block direct pushes and force pushes.
 
 ### 16.2 CD (design, decided 2026-12-10)

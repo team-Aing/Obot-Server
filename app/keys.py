@@ -11,7 +11,7 @@ from cryptography.fernet import Fernet
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import ApiKey, new_id, utcnow
+from app.models import ApiKey, Rag, new_id, utcnow
 
 KEY_PREFIX = "obk_live_"
 ENV_NAME = "OBOT_EMBED_KEY"
@@ -24,6 +24,10 @@ def _fernet() -> Fernet:
     if not master:
         raise RuntimeError("OBOT_KEY_ENCRYPTION_KEY is not set")
     return Fernet(master)
+
+
+def check_master_key() -> None:
+    _fernet()
 
 
 def _hash(raw: str) -> str:
@@ -50,6 +54,13 @@ async def issue_key(db: AsyncSession, rag_id: str) -> tuple[ApiKey, str]:
     return key, raw
 
 
+async def lock_rag(db: AsyncSession, rag: Rag) -> None:
+    """Take the RAG row lock. Every key change on an existing RAG runs under it, so the plain key
+    reads below (READ COMMITTED, app.db) see the latest committed state. The DB also enforces one
+    active key per RAG (uq_api_keys_active_rag_id): a missed lock fails loudly, not silently."""
+    await db.refresh(rag, with_for_update=True)
+
+
 async def active_key(db: AsyncSession, rag_id: str) -> ApiKey | None:
     q = select(ApiKey).where(ApiKey.rag_id == rag_id, ApiKey.revoked_at.is_(None))
     return (await db.execute(q)).scalars().one_or_none()  # >1 active is a bug: fail loudly
@@ -70,8 +81,6 @@ async def verify_embed_key(db: AsyncSession, raw: str) -> ApiKey | None:
     """Active key matching `raw`, or None (§14 handoff to Task 2; used by F-15)."""
     if not raw.startswith(KEY_PREFIX):
         return None
-    digest = _hash(raw)
-    q = select(ApiKey).where(ApiKey.key_hash == digest, ApiKey.revoked_at.is_(None))
-    key = (await db.execute(q)).scalars().first()
-    # §10: constant-time comparison on verify
-    return key if key and secrets.compare_digest(key.key_hash, digest) else None
+    # Lookup by SHA-256 of a 256-bit random token: timing leaks nothing an attacker can use (§10)
+    q = select(ApiKey).where(ApiKey.key_hash == _hash(raw), ApiKey.revoked_at.is_(None))
+    return (await db.execute(q)).scalars().first()

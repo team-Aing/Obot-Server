@@ -15,7 +15,11 @@ class Base(DeclarativeBase):
 
 @lru_cache
 def get_sessionmaker() -> async_sessionmaker[AsyncSession]:
-    engine = create_async_engine(require_database_url(), pool_pre_ping=True)
+    url = require_database_url()
+    # READ COMMITTED: a plain read after taking a row lock sees rows committed meanwhile, and no
+    # gap locks (which deadlock "check then insert" under REPEATABLE READ). Spec §3.
+    opts = {"isolation_level": "READ COMMITTED"} if url.startswith("mysql") else {}
+    engine = create_async_engine(url, pool_pre_ping=True, **opts)
     return async_sessionmaker(engine, expire_on_commit=False)
 
 
