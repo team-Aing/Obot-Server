@@ -966,14 +966,14 @@ git pull --no-rebase origin main
 - On conflict: resolve each file by keeping both sides' intent (read the other task's change, do not just pick "ours"), run tests and lint, then `git commit` the merge with the default message.
 - If the conflict is in the other task's modules (§14) and the right resolution is unclear, stop and ask.
 
-
+### 15.4 Push: when the user asks to push or open a PR, always verify first
 
 Push when the user asks to push or to open a PR. A request to open a PR also covers the re-pushes during §15.5–15.6 (review fixes, syncing with `main` before merge). After §15.3, run `bash scripts/verify.sh` and push only if every step passes:
 
 1. Branch is not `main`.
 2. No uncommitted changes.
 3. `uv run ruff check .` and `uv run ruff format --check .` pass.
-4. `uv run pytest -q` passes.
+4. `uv run pytest -q` passes (exit 5, no tests collected, is allowed until the first tests land).
 5. The diff against `origin/main` contains no `.env*` (except `.env.example`), `storage/`, or `.obot_cache/` files.
 6. The branch contains the latest `origin/main` (§15.3 done).
 
@@ -1042,7 +1042,7 @@ Runs on every PR to `main` and every push to `main`. Newer pushes to the same re
 | `pytest` | `uv sync --locked`, `pytest -q` | any test fails (no tests collected yet is allowed) |
 | `guard` (PRs only) | forbidden-file check, branch-contains-main check, gitleaks over the PR's commits | `.env*` / `storage/` / `.obot_cache/` in the diff, branch behind `main`, or a secret found |
 
-- CI mirrors `scripts/verify.sh`; keep the two in step when either changes.
+- CI runs `scripts/verify.sh` steps 3–6 plus a gitleaks scan (steps 1–2 only matter locally). Keep the two in step when either changes.
 - Tests fake GitHub, Anthropic, the embedding model, and the LLM (§11), so CI needs no secrets.
 - When Task 2 adds the DB layer, add a MySQL 8 service container (`utf8mb4`) to `pytest` and a step that runs `alembic upgrade head` on an empty database, so every migration is tested before merge.
 - Repo setting (admin): protect `main` — require a PR and the `ruff`, `pytest`, `guard` checks; block direct pushes and force pushes.
@@ -1050,16 +1050,17 @@ Runs on every PR to `main` and every push to `main`. Newer pushes to the same re
 ### 16.2 CD (design)
 
 Trigger: push to `main` (a merged PR) after CI passes. Manual re-run via `workflow_dispatch` with an image tag for rollback.
+The CD workflow uses its own concurrency group with `cancel-in-progress: false`: deploys queue, and a running deploy (possibly mid-migration) is never cancelled.
 
 1. **Build** — Docker images with Buildx and the GitHub Actions cache:
    - `obot-server` (API + background worker; same image, different command) — every deploy.
-   - `obot-embed` (Qwen3-Embedding-4B) and `obot-llm` (vLLM + gemma-4-26b-a4b-it) — only when their Dockerfile or serving config changes (path filter). Model weights are downloaded on the server into a volume, never baked into the image or pulled in CI.
-2. **Push** to GHCR: `ghcr.io/team-aing/obot-server:<git-sha>` plus `:main`. Images never contain `.env` or secrets.
+   - `obot-embed` (Qwen3-Embedding-4B) and `obot-llm` (vLLM + gemma-4-26b-a4b-it) — only when their Dockerfile or serving config changes (path filter). Model weights are downloaded on the server into a volume, never baked into the image or pulled in CI. Pin the model revision and the inference dependencies (torch, transformers, vLLM): F-15 requires the vectors behind `obot-embed-v1` never to change, so a rebuild that changes vectors needs a new model id.
+2. **Push** to GHCR: every image as `ghcr.io/team-aing/<image>:<git-sha>` plus `:main`, where `<git-sha>` is the commit that built it. Model-server images keep their last tag until they are rebuilt. Images never contain `.env` or secrets.
 3. **Deploy** — job bound to the GitHub Environment `production`:
-   - SSH to the server, write the new tag into the compose `.env` image variables, `docker compose pull`.
+   - SSH to the server and write the image tags (`OBOT_SERVER_TAG`, `OBOT_EMBED_TAG`, `OBOT_LLM_TAG`) into `deploy.env`, a file that holds no secrets; compose reads it with `--env-file`. Never rewrite the secrets `.env`. Then `docker compose pull`.
    - `docker compose run --rm api alembic upgrade head` (migrations must be backward compatible with the previous release so a rollback does not need a down-migration).
    - `docker compose up -d`, then poll the API health endpoint until healthy (timeout fails the job).
-4. **Rollback** — re-run the deploy with the previous `<git-sha>` tag.
+4. **Rollback** — re-run the deploy with the previous tags (`deploy.env` keeps the last known-good values as a comment).
 
 Secrets:
 - Production secrets live only in the server `.env` (F-17). GitHub holds only deploy access: `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY` (Environment secrets on `production`) and the built-in `GITHUB_TOKEN` for GHCR.
@@ -1074,5 +1075,5 @@ Secrets:
 
 1. Server access: host, SSH user, and whether GitHub-hosted runners may SSH in (firewall) or a self-hosted runner on the server is needed.
 2. Approval: deploy on every merge, or require a manual approval on the `production` environment?
-3. GPU: do the embedding and vLLM servers run on the same host as the API (F-17 says same host), and is there a staging environment?
+3. GPU: F-17 puts the API and the embedding server on the same host, and §3 serves the OBot LLM (vLLM) "on the OBot server". Does the vLLM server share that host too, and is there a staging environment?
 4. Health endpoint path for the OBot Server API (not defined in §7).
