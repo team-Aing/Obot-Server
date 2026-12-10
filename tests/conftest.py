@@ -18,6 +18,19 @@ from app.main import create_app
 from app.models import User, UserSession, new_id
 
 
+@pytest.fixture(autouse=True)
+def key_encryption_key(monkeypatch):
+    """Fresh Fernet master key per test (F-10); never a real secret."""
+    from cryptography.fernet import Fernet
+
+    from app import keys
+
+    monkeypatch.setenv("OBOT_KEY_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    keys._fernet.cache_clear()
+    yield
+    keys._fernet.cache_clear()
+
+
 @pytest.fixture
 async def sessionmaker() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     engine = create_async_engine(

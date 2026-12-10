@@ -1,19 +1,33 @@
 """FastAPI app factory."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import Depends, FastAPI
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import keys
+from app.config import require_database_url
 from app.db import get_session
 from app.errors import ErrorRes, error_response, install_error_handlers
-from app.routers import admin
+from app.routers import admin, rags
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    # fail at startup, not on the first request, when required secrets are missing or malformed
+    require_database_url()
+    keys.check_master_key()
+    yield
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="OBot Server")
+    app = FastAPI(title="OBot Server", lifespan=lifespan)
     install_error_handlers(app)
     app.include_router(admin.router)
+    app.include_router(rags.router)
 
     @app.get(
         "/health",

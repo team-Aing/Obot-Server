@@ -7,6 +7,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic>=1.20.1",
     "asyncmy>=0.3.0",
+    "cryptography>=51.0.1",
     "fastapi>=0.167.0",
     "sqlalchemy[asyncio]>=2.1.10",
 ]

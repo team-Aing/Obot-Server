@@ -62,6 +62,7 @@ async def _seed(db, owner: User, *, age_days: int, name: str = "상품 안내", 
         prefix="obk_live_ab",
         key_hash=new_id("h"),
         key_encrypted="x",
+        active_rag_id=rag.rag_id,
     )
     db.add(key)
     await db.flush()

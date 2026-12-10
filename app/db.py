@@ -3,7 +3,12 @@
 from collections.abc import AsyncIterator
 from functools import lru_cache
 
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 from sqlalchemy.orm import DeclarativeBase
 
 from app.config import require_database_url
@@ -13,10 +18,16 @@ class Base(DeclarativeBase):
     pass
 
 
+def make_engine(url: str) -> AsyncEngine:
+    # READ COMMITTED: a plain read after taking a row lock sees rows committed meanwhile, and no
+    # gap locks (which deadlock "check then insert" under REPEATABLE READ). Spec §3.
+    opts = {"isolation_level": "READ COMMITTED"} if url.startswith("mysql") else {}
+    return create_async_engine(url, pool_pre_ping=True, **opts)
+
+
 @lru_cache
 def get_sessionmaker() -> async_sessionmaker[AsyncSession]:
-    engine = create_async_engine(require_database_url(), pool_pre_ping=True)
-    return async_sessionmaker(engine, expire_on_commit=False)
+    return async_sessionmaker(make_engine(require_database_url()), expire_on_commit=False)
 
 
 async def get_session() -> AsyncIterator[AsyncSession]:
