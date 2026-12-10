@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pre-push verification (docs/spec.md section 15.3, steps 1-5).
+# Pre-push verification (docs/spec.md section 15.4, steps 1-6).
 # Prints PASS/FAIL per step; full output only on failure.
 set -u
 
@@ -59,11 +59,19 @@ check_forbidden_files() {
     fi
 }
 
+check_synced() {
+    if ! git merge-base --is-ancestor origin/main HEAD; then
+        echo "branch is behind origin/main; run: git pull --no-rebase origin main"
+        return 1
+    fi
+}
+
 run_step "1. branch is not main" check_branch
 run_step "2. no uncommitted changes" check_clean
 run_step "3. ruff lint + format" check_lint
 run_step "4. pytest" check_tests
 run_step "5. no .env / storage / .obot_cache files" check_forbidden_files
+run_step "6. branch contains latest origin/main" check_synced
 
 if [ "$failed" -ne 0 ]; then
     echo "verify: FAILED"

@@ -843,13 +843,9 @@ The generated code picks the answer LLM by which key is set.
 3. **PR branch default:** settings `pr_branch` (`obot/setup`) vs wizard default `obot/{romanized-name}`. Use the setting as a prefix? (Settings are not MVP; use the wizard default for now.)
 4. **Embedding / LLM API rate limits:** requests/min and tokens/day per key.
 
-### 12.1 README inconsistencies to fix
+### 12.1 README inconsistencies (fixed 2026-12-10)
 
-The current `README.md` predates this spec:
-- Env vars: README uses `OBOTIMBEKEY`, `OBOT_LLM_PROVIDER`, `OBOT_LLM_API_KEY`. Spec uses `OBOT_EMBED_KEY` + one of `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OBOT_LLM_KEY` (+ optional `OBOT_LLM_MODEL`).
-- Chat path: README uses `/obot/rags/{rag_name}/chat`. Spec uses `/obot/rag/{doc_slug}/chat` (per document).
-- Wizard order: README lists "upload → embedding"; spec is "embedding → upload".
-- Roadmap lists GitHub App as future; spec uses GitHub App in MVP.
+`README.md` now follows this spec: env vars (§9.3), per-document chat path `/obot/rag/{doc_slug}/chat` (§9.2), wizard order embedding → upload (F-04, F-05), GitHub App in MVP (§4.2), and DataGSM login. Keep README in step when these sections change.
 
 ---
 
@@ -920,22 +916,31 @@ Two backend developers work in parallel. Endpoint ownership follows the Notion A
 
 ## 15. Development Workflow
 
-**Each piece of work gets its own branch and reaches `main` through a PR.**
+**Each piece of work gets its own branch and reaches `main` through a reviewed PR.**
+
+Every task follows the same sequence. Do not skip or reorder steps.
+
+```
+branch from latest main → implement + test → commit
+  → pull origin/main → verify → push → open PR → code review → fix
+  → pull origin/main again → merge → back to main
+```
 
 ### 15.1 Branches
 
 - Always branch from the latest `main`.
 - Names: `feat/t1-<topic>` (Task 1), `feat/t2-<topic>` (Task 2), `fix/<topic>`, `docs/<topic>`, `chore/<topic>`.
 - Implement only that branch's topic, inside your task's scope (§14). If you must touch the other task's modules, keep it minimal and explain why in the PR.
+- Keep branches small and short-lived. The longer a branch lives, the more likely it conflicts.
 
 ```bash
-git switch main && git pull
+git switch main && git pull origin main
 git switch -c feat/t1-templates
 ```
 
-### 15.2 Commits: one commit per task
+### 15.2 Commits: always commit a finished task
 
-- One commit per completed task (one request / one feature), not per file. Code, tests, and docs for that task go together.
+- Commit every completed task (one request / one feature) as one commit, not per file. Code, tests, and docs for that task go together. Never leave finished work uncommitted.
 - Commit only after tests and lint pass. Stage files explicitly (`git add <file>`); never `git add .` with unrelated changes in the tree.
 - Format: `<type>(<scope>): <summary>` — English, imperative, lowercase, no period.
   - type: `feat`, `fix`, `test`, `refactor`, `docs`, `chore`
@@ -946,21 +951,44 @@ git switch -c feat/t1-templates
 feat(templates): add hybrid retriever and sql agent to obot_rag template
 ```
 
-### 15.3 Push: only when asked, always verify first
+### 15.3 Sync with main: pull before every push and every merge
 
-Never push unless the user asks. Before pushing run `bash scripts/verify.sh` (steps 1–5) and push only if all pass:
+Bring the latest `main` into the branch so conflicts are resolved on the branch, never on `main`:
+
+```bash
+git fetch origin
+git pull --no-rebase origin main
+```
+
+- Use a merge, not a rebase: the branch may already be pushed, and rewriting it would need a force push.
+- On conflict: resolve each file by keeping both sides' intent (read the other task's change, do not just pick "ours"), run tests and lint, then `git commit` the merge with the default message.
+- If the conflict is in the other task's modules (§14) and the right resolution is unclear, stop and ask.
+
+### 15.4 Push: only when asked, always verify first
+
+Push when the user asks to push or to open a PR. After §15.3, run `bash scripts/verify.sh` and push only if every step passes:
 
 1. Branch is not `main`.
 2. No uncommitted changes.
 3. `uv run ruff check .` and `uv run ruff format --check .` pass.
 4. `uv run pytest -q` passes.
 5. The diff against `origin/main` contains no `.env*` (except `.env.example`), `storage/`, or `.obot_cache/` files.
+6. The branch contains the latest `origin/main` (§15.3 done).
 
 Then check by hand: commits follow §15.2 and stay in scope; `git diff --stat origin/main...HEAD` shows no secrets or debug code.
 
-### 15.4 Pull requests: always with a code review
+```bash
+git push -u origin <branch>
+```
 
-Open a PR only when asked, after §15.3. Every PR gets a review from the `code-reviewer` agent, posted as a PR comment (GitHub does not allow approving your own PR). Fix any high-severity issue before merging.
+Never `--force` or `--no-verify`.
+
+### 15.5 Pull requests: always with a code review
+
+Open a PR when the user asks, after §15.4. Every PR gets a review from the `code-reviewer` agent, posted as a PR comment (GitHub does not allow approving your own PR).
+
+- Fix every high-severity issue: commit the fix (§15.2), re-run §15.3–15.4, push, and re-run the review.
+- Medium/low issues: fix them or explain in a PR comment why not.
 
 PR body:
 
@@ -979,6 +1007,13 @@ Task 1 / Task 2 — <topic> (spec §14)
 - <or "None">
 ```
 
-### 15.5 Merge
+### 15.6 Merge: after the review passes
 
-Merge only when asked: `gh pr merge <number> --merge`. Keep the branch.
+Once the latest review has no high-severity issue, merge without waiting to be asked:
+
+1. Run §15.3 once more. If it brought in new commits, run `scripts/verify.sh` and push; if the new commits touch the same files as the PR, re-run the review.
+2. Check `gh pr view <number> --json mergeable,mergeStateStatus` — must be `MERGEABLE` and not `DIRTY`/`BLOCKED`. If not, go back to step 1 or report why.
+3. `gh pr merge <number> --merge`. Keep the branch.
+4. `git switch main && git pull origin main`.
+
+Never merge with failing checks, an unresolved high-severity issue, or a conflict.

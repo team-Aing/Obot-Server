@@ -22,8 +22,8 @@
 </p>
 
 <p>
-<a href="https://github.com/lkw-k/Obot/stargazers"><img src="https://img.shields.io/github/stars/lkw-k/Obot?style=flat&color=yellow" alt="GitHub stars" /></a>
-<a href="./LICENSE"><img src="https://img.shields.io/github/license/lkw-k/Obot?style=flat" alt="License" /></a>
+<a href="https://github.com/team-Aing/Obot-Server/stargazers"><img src="https://img.shields.io/github/stars/team-Aing/Obot-Server?style=flat&color=yellow" alt="GitHub stars" /></a>
+<a href="./LICENSE"><img src="https://img.shields.io/github/license/team-Aing/Obot-Server?style=flat" alt="License" /></a>
 <img src="https://img.shields.io/badge/docs-JSON%20%7C%20JSONL%20%7C%20CSV-4B5563?style=flat" alt="Supported docs" />
 <img src="https://img.shields.io/badge/embedding-OpenAI%20compatible-2563EB?style=flat" alt="Embedding" />
 </p>
@@ -63,11 +63,11 @@ OBot은 이 과정을 템플릿 기반으로 자동화해, **문서 업로드부
 
 ## Features
 
-- **One-click RAG** — 문서 업로드 → 임베딩 선택 → 레포 · 브랜치 선택 → PR 생성. 4단계로 RAG 챗봇 완성
+- **One-click RAG** — 임베딩 선택 → 문서 업로드 → 레포 · 브랜치 선택 → PR 생성. 4단계로 RAG 챗봇 완성
 - **Auto PR & Router** — 챗봇 API가 사용자 프로젝트의 라우터에 연결된 상태로 PR 생성
 - **Document Sync** — 문서 추가 · 교체 · 삭제를 변경 PR로 레포에 반영
 - **Bot Builder** — 역할만 정하면 AI가 다듬은 시스템 프롬프트로 봇 생성, 하나의 RAG 위에 용도별 봇 구성
-- **Swappable LLM** — `.env`의 provider · model 값만 바꾸면 코드 수정 없이 LLM 교체
+- **Swappable LLM** — `.env`에 넣은 LLM 키(Claude · GPT · OBot LLM)에 따라 자동 선택, 코드 수정 없이 교체
 - **Flexible Embedding** — OBot 임베딩 또는 사용자가 쓰던 OpenAI 호환 임베딩 선택
 - **Key Management** — OBot 임베딩 키 복사 · 재발급 · 사용량 확인
 - **Privacy by Design** — 답변 생성은 사용자 서비스 안에서만, 키는 PR에 포함되지 않음
@@ -86,7 +86,7 @@ flowchart LR
 
 | 구성 요소 | 역할 |
 |---|---|
-| **OBot Web** | GitHub 로그인, 문서 업로드, 임베딩 · 레포 선택, 봇 관리 |
+| **OBot Web** | GitHub · DataGSM 로그인, 문서 업로드, 임베딩 · 레포 선택, 봇 관리 |
 | **OBot Server** | RAG 세팅 생성, PR 생성, 임베딩 API 제공 |
 | **사용자 서비스** | PR로 추가된 챗봇 API 실행, 사용자의 LLM 키로 답변 생성 |
 
@@ -99,12 +99,12 @@ flowchart LR
 
 ### 1. RAG 만들고 PR 받기
 
-[OBot](https://{OBOT_HOST})에 GitHub로 로그인한 뒤 **RAG 만들기**를 진행합니다.
+[OBot](https://{OBOT_HOST})에 GitHub 또는 DataGSM으로 로그인한 뒤 **RAG 만들기**를 진행합니다.
 
 | Step | 내용 |
 |:---:|---|
-| 1 | **문서 업로드** — RAG 이름을 정하고 문서를 업로드 (여러 개 한 번에 가능) |
-| 2 | **임베딩 선택** — OBot 임베딩 또는 사용자 임베딩 |
+| 1 | **임베딩 선택** — OBot 임베딩 또는 사용자 임베딩 (OpenAI 호환) |
+| 2 | **문서 업로드** — RAG 이름을 정하고 문서를 업로드 (여러 개 한 번에 가능, 파일 1개 = 문서 1개) |
 | 3 | **PR 대상 선택** — 레포 · 브랜치 선택, 라우터 자동 연결 여부 설정 |
 | 4 | **확인 & PR 생성** — 요약 확인 후 `.env` 값을 복사하고 PR 생성 |
 
@@ -113,10 +113,13 @@ flowchart LR
 ### 2. 환경 변수 설정
 
 ```env
-OBOTIMBEKEY=
-OBOT_LLM_PROVIDER=claude
-OBOT_LLM_API_KEY=
-OBOT_LLM_MODEL=
+# OBot 임베딩을 선택한 경우
+OBOT_EMBED_KEY=
+
+# 답변 LLM 키는 셋 중 하나만 설정
+ANTHROPIC_API_KEY=
+OPENAI_API_KEY=
+OBOT_LLM_KEY=
 ```
 
 자세한 설명은 [Configuration](#configuration)을 참고하세요.
@@ -128,7 +131,7 @@ OBOT_LLM_MODEL=
 curl https://{YOUR_SERVICE}/obot/health
 
 # 챗봇에 질문하기
-curl -X POST https://{YOUR_SERVICE}/obot/rags/shop-faq/chat \
+curl -X POST https://{YOUR_SERVICE}/obot/rag/faq/chat \
   -H "Content-Type: application/json" \
   -d '{"message": "환불 규정 알려줘"}'
 ```
@@ -141,13 +144,17 @@ PR이 추가된 사용자 서비스의 `.env`에 아래 값을 설정합니다.
 
 | 변수 | 필수 | 설명 |
 |---|:---:|---|
-| `OBOTIMBEKEY` | ✅ | 임베딩 키. OBot 발급 키 또는 사용자 임베딩 키 |
-| `OBOT_LLM_PROVIDER` | ✅ | 답변 생성 LLM provider (`claude` · `openai` · `obot`) |
-| `OBOT_LLM_API_KEY` | ✅ | LLM API 키. **OBot 서버로 전송되지 않습니다** |
+| `OBOT_EMBED_KEY` | OBot 임베딩 | RAG마다 발급되는 OBot 임베딩 키 (`obk_live_...`). 요약 단계에서 값까지 복사됩니다 |
+| `OBOT_EMBED_BASE_URL` | | OBot 임베딩 API 주소. 기본값은 OBot 운영 주소 |
+| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OBOT_LLM_KEY` | 셋 중 하나 | 답변 생성 LLM 키. Claude · GPT 키는 **OBot 서버로 전송되지 않습니다** |
 | `OBOT_LLM_MODEL` | | 사용할 모델명 |
+| `EMBED_BASE_URL` | 사용자 임베딩 | OpenAI 호환 임베딩 엔드포인트 (예: `https://api.openai.com/v1`) |
+| `EMBED_API_KEY` | 사용자 임베딩 | 사용자 임베딩 키. **OBot 서버로 전송되지 않습니다** |
+| `EMBED_MODEL` | 사용자 임베딩 | 임베딩 모델명. 매 실행마다 같은 모델이어야 합니다 |
+| `OBOT_CACHE_DIR` | | 사용자 임베딩 캐시 폴더, 기본값 `.obot_cache/` |
 
 > [!TIP]
-> LLM을 바꾸고 싶다면 `OBOT_LLM_PROVIDER`와 `OBOT_LLM_MODEL`만 수정하세요. 코드는 그대로입니다.
+> 답변 LLM은 설정된 키로 자동 선택됩니다. LLM을 바꾸고 싶다면 키만 바꾸세요. 코드는 그대로입니다.
 
 <br/>
 
@@ -157,9 +164,9 @@ PR을 머지하면 사용자 프로젝트에 아래 엔드포인트가 추가됩
 
 | Method | Endpoint | 설명 |
 |:---:|---|---|
-| `POST` | `/obot/rags/{rag_name}/chat` | 문서(RAG) 기반 채팅 |
-| `POST` | `/obot/bots/{bot_name}/chat` | 봇 시스템 프롬프트 + 연결된 RAG로 답변 |
-| `GET` | `/obot/health` | `.env` 키 설정 여부, 로드된 RAG · 봇 확인 |
+| `POST` | `/obot/rag/{doc_slug}/chat` | 문서 하나를 기반으로 채팅 (문서마다 엔드포인트 1개) |
+| `POST` | `/obot/bots/{bot_slug}/chat` | 봇 시스템 프롬프트 + 봇에 연결된 문서로 답변 |
+| `GET` | `/obot/health` | 키 설정 여부, 사용 중인 LLM, 로드된 문서 · 봇 확인 |
 
 **Request Body** (`/chat` 공통)
 
@@ -238,14 +245,13 @@ OBot의 RAG 관리에서 문서를 추가 · 교체 · 삭제하면 변경 PR이
 ## Roadmap
 
 - [ ] FastAPI 외 프레임워크 지원
-- [ ] GitHub App 지원 — 레포 단위로 권한을 골라 설치
 - [ ] OpenAI 호환 `/chat/completions` 제공
 
 <br/>
 
 ## Contributing
 
-버그 제보와 기능 제안은 [Issues](https://github.com/lkw-k/Obot/issues)로 남겨 주세요.
+버그 제보와 기능 제안은 [Issues](https://github.com/team-Aing/Obot-Server/issues)로 남겨 주세요.
 
 <br/>
 

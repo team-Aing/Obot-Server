@@ -1,57 +1,74 @@
 # OBot Server
 
 OBot turns a user's JSON / JSONL / CSV documents into a RAG chatbot and delivers it to their FastAPI repo as a GitHub Pull Request.
-This repo is the backend: web API, GitHub App integration, document processing, generation pipeline, OBot embedding/LLM APIs.
-Stack: Python 3.12, uv, FastAPI, Pydantic v2, MySQL 8 (SQLAlchemy 2 async + Alembic), Jinja2, pytest, ruff.
-Models: Claude Sonnet fills template slots · Qwen3-Embedding-4B (`obot-embed-v1`) · gemma-4-26b-a4b-it (OBot LLM).
+This repo is the backend: web API, GitHub App login and repo access, DataGSM login, document processing, template-based generation pipeline, PR creation, and the OBot embedding / LLM APIs.
+The web UI lives in `team-Aing/Obot-client`; the chatbot itself runs in the user's service from the generated `obot_rag/` code.
+
+- Stack: Python 3.12, uv, FastAPI + Pydantic v2, MySQL 8 (SQLAlchemy 2 async + `asyncmy` + Alembic), Jinja2, pytest, ruff (§3).
+- Models: Claude Sonnet fills template slots and drafts bot prompts · Qwen3-Embedding-4B served as `obot-embed-v1` (1024 dims) · gemma-4-26b-a4b-it as the OBot LLM.
 
 ## Spec
 
 `docs/spec.md` is the source of truth. If code and spec disagree, update the spec first (with the user's OK), then the code.
-If the spec is silent or says **TBD**, stop and ask — do not invent behavior.
-Do not read the whole spec. Grep the heading (`grep -n "^##" docs/spec.md`) and read only the section you need.
+If the spec is silent or says **TBD**, or the question is listed in §12.0.1, stop and ask. Do not invent behavior.
+Do not read the whole spec. List the headings (`grep -n "^##" docs/spec.md`) and read only the section you need.
 
 | Task | Section |
 |---|---|
-| Product, components, glossary | §1, §2 |
+| Product, principles, components, glossary | §1, §2 |
 | Stack, MySQL rules | §3 |
-| Auth, sessions, CSRF, GitHub App, DataGSM | §4 |
+| Roles, GitHub App / DataGSM login, sessions, CSRF, ownership | §4 |
 | Entities, state machines, slug rules | §5 |
 | Features + acceptance criteria | §6 |
-| API conventions, endpoint list, request/response | §7 |
-| Templates + Claude fill, pipeline, retrieval | §8 |
+| API conventions, endpoint index, request/response | §7 |
+| Templates, Claude slot fill, pipeline, retrieval | §8 |
 | Generated PR files, index format, runtime API, user `.env` | §9 |
-| Security / non-functional | §10, §11 |
-| Decisions + open questions | §12 |
+| Security, non-functional | §10, §11 |
+| Decisions, open questions, README fixes | §12 |
 | Build order | §13 |
 | **Task 1 / Task 2 split, handoffs** | §14 |
-| Branch / commit / push / PR | §15 |
+| Branch / commit / sync / push / PR / merge | §15 |
 
 ## Core rules
 
-- Work only inside your task's scope (§14). The branch prefix says which: `feat/t1-*` = Task 1, `feat/t2-*` = Task 2. Touching the other task's modules needs a note in the PR.
-- Every feature is done when its acceptance criteria in §6 have tests.
-- Claude fills template **slots with data only** — it never writes code files. All generated code comes from `templates/obot_rag/fixed/` (§8).
-- No key value (OBot keys, user keys, GitHub tokens) in commits, PRs, logs, or error messages. Log key prefixes only.
-- Tests use fakes for GitHub, Anthropic, the embedding model, and the LLM — no network, no model downloads.
-- SQL safety: generated Text-to-SQL runs with `set_authorizer` (SELECT/READ/FUNCTION only) — never keyword matching.
-- MySQL: `utf8mb4`, JSON columns for structured fields, binary collation for slugs; files never stored in MySQL (§3).
-- No RAG frameworks (LangChain, LlamaIndex, …).
-- Commit messages: English, `<type>(<scope>): <summary>` (§15). This overrides any global rule about commit language.
-- Push, open PRs, or merge only when the user explicitly asks.
+- **Scope:** work only inside your task (§14). The branch prefix says which: `feat/t1-*` = Task 1, `feat/t2-*` = Task 2. Touching the other task's modules needs a note in the PR.
+- **Done means tested:** a feature is done when its §6 acceptance criteria have tests.
+- **Stack is fixed:** do not swap or add stack components (§3) without approval.
+- **Claude fills slots with data only.** It never writes code files or changes fixed files. All generated code comes from `templates/obot_rag/fixed/`; Claude's output is validated before rendering (§8).
+- **Keys:** no key value (OBot keys, user keys, GitHub tokens) in commits, PRs, logs, or error messages; log key prefixes only. Only key *names* go into `.env.example`. User LLM and embedding keys never reach OBot (§1, §10).
+- **User repos:** push only to branches starting with `obot/`, never to the base branch. Edits to existing user files stay minimal (2 router lines, dependencies, `.env.example` names, `.gitignore` entry) and idempotent (§1, §4.2, §9).
+- **Ownership:** another user's resource returns 404; state-changing requests need the `X-OBot-CSRF` header (§4).
+- **Text-to-SQL** in generated code runs with a read-only SQLite authorizer (SELECT only, no PRAGMA/ATTACH, row limit), never keyword matching (§8.5).
+- **MySQL:** `utf8mb4`, JSON columns for structured fields, `utf8mb4_bin` for case-sensitive slugs; files and index artifacts never stored in MySQL (§3).
+- **Tests** fake GitHub, Anthropic, the embedding model, and the LLM. No network, no model downloads (§11).
+- **Commit messages:** English, `<type>(<scope>): <summary>` (§15.2). This overrides any global rule about commit language.
+
+## Workflow (§15)
+
+Follow this order every time. Do not skip or reorder steps.
+
+1. **Branch** from the latest `main`: `git switch main && git pull origin main && git switch -c feat/t1-<topic>`.
+2. **Implement and test** inside your scope.
+3. **Commit** every finished task, one commit per task, after tests and lint pass (`commit` skill).
+4. **Pull** the latest `main` into the branch before every push: `git fetch origin && git pull --no-rebase origin main`. Resolve conflicts on the branch, keeping both sides' intent, then re-run tests. Use merge, not rebase, so no force push is ever needed.
+5. **Verify and push** when the user asks to push or open a PR: `bash scripts/verify.sh` must pass (`push` skill).
+6. **Open a PR and review it** with the `code-reviewer` agent; post the review as a PR comment. Fix every high-severity issue, commit, pull, push, and review again (`pr` skill).
+7. **Merge** once the latest review has no high-severity issue, without waiting to be asked: pull `main` once more, confirm `gh pr view <n> --json mergeable,mergeStateStatus` is clean, `gh pr merge <n> --merge`, then `git switch main && git pull origin main`.
+
+Never `--force` push, never `--no-verify`, never merge with failing checks, an open high-severity issue, or a conflict.
 
 ## Commands
 
 ```bash
 uv run pytest -q
 uv run ruff check . && uv run ruff format --check .
-bash scripts/verify.sh          # pre-push checks (§15.3)
+bash scripts/verify.sh          # pre-push checks (§15.4)
 ```
 
 ## Harness
 
 - Plugin: **Superpowers** is enabled in `.claude/settings.json`. Each developer installs it once: `/plugin install superpowers@claude-plugins-official`. Use its skills for brainstorming, planning, TDD, and debugging.
-- Project skills: `commit` (§15.2), `push` (§15.3), `pr` (§15.4, runs the `code-reviewer` agent), `test`, `write-test`, `review-diff`, `refactor-safely`, `security-checklist`, `api-design`, `docker`, `handle-feedback`, `resolve-reviews`, `find-skill`.
+- Project skills: `commit` (§15.2), `push` (§15.3–15.4), `pr` (§15.5–15.6, runs the `code-reviewer` agent and merges), `test`, `write-test`, `review-diff`, `refactor-safely`, `security-checklist`, `api-design`, `docker`, `handle-feedback`, `resolve-reviews`, `find-skill`.
 - Agents: `code-reviewer`, `contradiction-finder`, `doc-polisher`, `prompt-polisher`, `web-researcher`.
-- Hooks (`.claude/hooks/`, need `jq`): block irreversible commands (force push, `reset --hard`, …) and secrets in files or printed from `.env`.
+- Hooks (`.claude/hooks/`) block irreversible commands (force push, `reset --hard`, …) and secrets in files or printed from `.env`. They need `jq` on `PATH`; without it they silently allow everything.
 - `.agents/` and `.codex/` hold the same harness for Codex; they are maintained separately from `.claude/`.
