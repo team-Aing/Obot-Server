@@ -7,13 +7,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
 from app.errors import ErrorRes, error_response, install_error_handlers
-from app.routers import admin
+from app.routers import admin, rags
 
 
 def create_app() -> FastAPI:
     app = FastAPI(title="OBot Server")
     install_error_handlers(app)
     app.include_router(admin.router)
+    app.include_router(rags.router)
 
     @app.get(
         "/health",
