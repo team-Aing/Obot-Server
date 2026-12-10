@@ -1,5 +1,6 @@
 """Shared error body (spec §7.1): {"error": {"code", "message", ...extra}}."""
 
+import logging
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -7,6 +8,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
+
+log = logging.getLogger(__name__)
 
 
 class ErrorDetail(BaseModel):
@@ -39,6 +42,8 @@ _HTTP_CODES = {
     403: "FORBIDDEN",
     404: "NOT_FOUND",
     405: "VALIDATION_ERROR",
+    413: "FILE_TOO_LARGE",
+    429: "RATE_LIMITED",
 }
 
 
@@ -58,3 +63,8 @@ def install_error_handlers(app: FastAPI) -> None:
     async def _http(_: Request, exc: StarletteHTTPException) -> JSONResponse:
         code = _HTTP_CODES.get(exc.status_code, "VALIDATION_ERROR")
         return error_response(exc.status_code, code, str(exc.detail))
+
+    @app.exception_handler(Exception)
+    async def _unhandled(_: Request, exc: Exception) -> JSONResponse:
+        log.exception("unhandled error")  # details stay in the log, never in the response
+        return error_response(500, "INTERNAL_ERROR", "서버 오류가 발생했어요")

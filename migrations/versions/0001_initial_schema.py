@@ -1,8 +1,8 @@
 """initial schema
 
-Revision ID: 03da37dbd95f
+Revision ID: 0001
 Revises:
-Create Date: 2026-12-11 08:19:23.166916
+Create Date: 2026-12-11 08:24:30.106377
 
 """
 
@@ -32,7 +32,12 @@ def upgrade() -> None:
         sa.Column("avatar_url", sa.String(length=512), nullable=True),
         sa.Column("role", sa.String(length=16), nullable=False),
         sa.Column("is_new", sa.Boolean(), nullable=False),
-        sa.Column("created_at", sa.DateTime(), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime().with_variant(mysql.DATETIME(fsp=6), "mysql"), nullable=False
+        ),
+        sa.CheckConstraint(
+            "github_id IS NOT NULL OR datagsm_id IS NOT NULL", name="ck_users_identity"
+        ),
         sa.PrimaryKeyConstraint("user_id"),
         sa.UniqueConstraint("datagsm_id"),
         sa.UniqueConstraint("github_id"),
@@ -49,8 +54,12 @@ def upgrade() -> None:
         sa.Column("embedding_provider", sa.String(length=100), nullable=True),
         sa.Column("embedding_model", sa.String(length=200), nullable=True),
         sa.Column("target", sa.JSON(), nullable=True),
-        sa.Column("created_at", sa.DateTime(), nullable=False),
-        sa.Column("updated_at", sa.DateTime(), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime().with_variant(mysql.DATETIME(fsp=6), "mysql"), nullable=False
+        ),
+        sa.Column(
+            "updated_at", sa.DateTime().with_variant(mysql.DATETIME(fsp=6), "mysql"), nullable=False
+        ),
         sa.ForeignKeyConstraint(["user_id"], ["users.user_id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("rag_id"),
         sa.UniqueConstraint("user_id", "name", name="uq_rags_user_name"),
@@ -64,8 +73,12 @@ def upgrade() -> None:
         sa.Column("session_hash", sa.String(length=64), nullable=False),
         sa.Column("user_id", sa.String(length=32), nullable=False),
         sa.Column("csrf_token", sa.String(length=64), nullable=False),
-        sa.Column("created_at", sa.DateTime(), nullable=False),
-        sa.Column("expires_at", sa.DateTime(), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime().with_variant(mysql.DATETIME(fsp=6), "mysql"), nullable=False
+        ),
+        sa.Column(
+            "expires_at", sa.DateTime().with_variant(mysql.DATETIME(fsp=6), "mysql"), nullable=False
+        ),
         sa.ForeignKeyConstraint(["user_id"], ["users.user_id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("session_hash"),
         mysql_charset="utf8mb4",
@@ -79,8 +92,12 @@ def upgrade() -> None:
         sa.Column("prefix", sa.String(length=32), nullable=False),
         sa.Column("key_hash", sa.String(length=64), nullable=False),
         sa.Column("key_encrypted", sa.Text(), nullable=False),
-        sa.Column("created_at", sa.DateTime(), nullable=False),
-        sa.Column("revoked_at", sa.DateTime(), nullable=True),
+        sa.Column(
+            "created_at", sa.DateTime().with_variant(mysql.DATETIME(fsp=6), "mysql"), nullable=False
+        ),
+        sa.Column(
+            "revoked_at", sa.DateTime().with_variant(mysql.DATETIME(fsp=6), "mysql"), nullable=True
+        ),
         sa.ForeignKeyConstraint(["rag_id"], ["rags.rag_id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("key_id"),
         sa.UniqueConstraint("key_hash"),
@@ -108,11 +125,16 @@ def upgrade() -> None:
         sa.Column("system_prompt", sa.Text(), nullable=False),
         sa.Column("status", sa.String(length=16), nullable=False),
         sa.Column("pr_number", sa.Integer(), nullable=True),
-        sa.Column("created_at", sa.DateTime(), nullable=False),
-        sa.Column("updated_at", sa.DateTime(), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime().with_variant(mysql.DATETIME(fsp=6), "mysql"), nullable=False
+        ),
+        sa.Column(
+            "updated_at", sa.DateTime().with_variant(mysql.DATETIME(fsp=6), "mysql"), nullable=False
+        ),
         sa.ForeignKeyConstraint(["rag_id"], ["rags.rag_id"], ondelete="CASCADE"),
         sa.ForeignKeyConstraint(["user_id"], ["users.user_id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("bot_id"),
+        sa.UniqueConstraint("rag_id", "slug", name="uq_bots_rag_slug"),
         mysql_charset="utf8mb4",
         mysql_collate="utf8mb4_0900_ai_ci",
     )
@@ -141,8 +163,12 @@ def upgrade() -> None:
         sa.Column("error", sa.JSON(), nullable=True),
         sa.Column("storage_path", sa.String(length=512), nullable=True),
         sa.Column("content_hash", sa.String(length=64), nullable=True),
-        sa.Column("created_at", sa.DateTime(), nullable=False),
-        sa.Column("updated_at", sa.DateTime(), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime().with_variant(mysql.DATETIME(fsp=6), "mysql"), nullable=False
+        ),
+        sa.Column(
+            "updated_at", sa.DateTime().with_variant(mysql.DATETIME(fsp=6), "mysql"), nullable=False
+        ),
         sa.ForeignKeyConstraint(["rag_id"], ["rags.rag_id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("doc_id"),
         sa.UniqueConstraint("rag_id", "slug", name="uq_documents_rag_slug"),
@@ -168,10 +194,16 @@ def upgrade() -> None:
         ),
         sa.Column("progress", sa.JSON(), nullable=True),
         sa.Column("files", sa.JSON(), nullable=False),
+        sa.Column("doc_ids", sa.JSON(), nullable=False),
+        sa.Column("bot_ids", sa.JSON(), nullable=False),
         sa.Column("mergeable", sa.Boolean(), nullable=True),
         sa.Column("error", sa.JSON(), nullable=True),
-        sa.Column("created_at", sa.DateTime(), nullable=False),
-        sa.Column("updated_at", sa.DateTime(), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime().with_variant(mysql.DATETIME(fsp=6), "mysql"), nullable=False
+        ),
+        sa.Column(
+            "updated_at", sa.DateTime().with_variant(mysql.DATETIME(fsp=6), "mysql"), nullable=False
+        ),
         sa.ForeignKeyConstraint(["bot_id"], ["bots.bot_id"], ondelete="SET NULL"),
         sa.ForeignKeyConstraint(["rag_id"], ["rags.rag_id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("pr_id"),
@@ -200,20 +232,11 @@ def downgrade() -> None:
     """Downgrade schema."""
     # ### commands auto generated by Alembic - please adjust! ###
     op.drop_table("usage_records")
-    op.drop_index(op.f("ix_pull_requests_rag_id"), table_name="pull_requests")
-    op.drop_index(op.f("ix_pull_requests_created_at"), table_name="pull_requests")
     op.drop_table("pull_requests")
-    op.drop_index(op.f("ix_documents_rag_id"), table_name="documents")
     op.drop_table("documents")
-    op.drop_index(op.f("ix_bots_user_id"), table_name="bots")
-    op.drop_index(op.f("ix_bots_rag_id"), table_name="bots")
-    op.drop_index(op.f("ix_bots_created_at"), table_name="bots")
     op.drop_table("bots")
-    op.drop_index(op.f("ix_api_keys_rag_id"), table_name="api_keys")
     op.drop_table("api_keys")
     op.drop_table("sessions")
-    op.drop_index(op.f("ix_rags_user_id"), table_name="rags")
-    op.drop_index(op.f("ix_rags_created_at"), table_name="rags")
     op.drop_table("rags")
     op.drop_table("users")
     # ### end Alembic commands ###

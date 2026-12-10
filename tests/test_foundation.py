@@ -126,3 +126,79 @@ async def test_unknown_route_uses_error_body(client):
     res = await client.get("/nope")
     assert res.status_code == 404
     assert res.json()["error"]["code"] == "NOT_FOUND"
+
+
+async def test_owned_rag_and_bot_are_404_for_other_users(db):
+    from app.auth import get_owned_bot, get_owned_rag
+    from app.models import Bot, Rag, new_id
+
+    owner = await make_user(db, login="owner")
+    other = await make_user(db, login="other")
+    rag = Rag(rag_id=new_id("rag_"), user_id=owner.user_id, embedding_mode="obot")
+    db.add(rag)
+    await db.flush()
+    bot = Bot(bot_id=new_id("bot_"), user_id=owner.user_id, rag_id=rag.rag_id, name="b", slug="b")
+    db.add(bot)
+    await db.flush()
+
+    assert (await get_owned_rag(db, rag.rag_id, owner)) is rag
+    assert (await get_owned_bot(db, bot.bot_id, owner)) is bot
+    for call in (
+        get_owned_rag(db, rag.rag_id, other),
+        get_owned_rag(db, "rag_missing", owner),
+        get_owned_bot(db, bot.bot_id, other),
+    ):
+        try:
+            await call
+        except ApiError as e:
+            assert (e.status, e.code) == (404, "NOT_FOUND")
+        else:
+            raise AssertionError("expected 404")
+
+
+def test_utc_datetime_serializes_with_z():
+    from datetime import UTC, datetime, timedelta, timezone
+
+    from pydantic import BaseModel
+
+    from app.schemas import UtcDatetime
+
+    class M(BaseModel):
+        at: UtcDatetime
+
+    naive = datetime(2026, 12, 10, 7, 0, 0, 123456)
+    assert M(at=naive).model_dump(mode="json") == {"at": "2026-12-10T07:00:00Z"}
+    kst = datetime(2026, 12, 10, 16, 0, tzinfo=timezone(timedelta(hours=9)))
+    assert M(at=kst).model_dump(mode="json") == {"at": "2026-12-10T07:00:00Z"}
+    assert (
+        M(at=datetime(2026, 1, 1, tzinfo=UTC)).model_dump_json() == '{"at":"2026-01-01T00:00:00Z"}'
+    )
+
+
+async def test_unhandled_error_hides_details(app):
+    import httpx
+
+    @app.get("/_crash")
+    async def crash() -> dict:
+        raise RuntimeError("secret internals")
+
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        res = await c.get("/_crash")
+    assert res.status_code == 500
+    assert res.json()["error"]["code"] == "INTERNAL_ERROR"
+    assert "secret" not in res.text
+
+
+def test_missing_database_url_fails_fast(monkeypatch):
+    import pytest
+
+    from app.config import get_settings, require_database_url
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(RuntimeError, match="DATABASE_URL"):
+            require_database_url()
+    finally:
+        get_settings.cache_clear()

@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.db import get_session
 from app.errors import ApiError
-from app.models import User, UserSession, utcnow
+from app.models import Bot, Rag, User, UserSession, utcnow
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 SESSION_TTL = timedelta(days=14)
@@ -67,3 +67,18 @@ async def require_admin(user: User = Depends(current_user)) -> User:
     if user.role != "admin":
         raise ApiError(403, "FORBIDDEN", "관리자만 볼 수 있어요")
     return user
+
+
+async def get_owned_rag(db: AsyncSession, rag_id: str, user: User) -> Rag:
+    """§4.3: another user's RAG is indistinguishable from a missing one (404)."""
+    rag = await db.get(Rag, rag_id)
+    if rag is None or rag.user_id != user.user_id:
+        raise ApiError(404, "NOT_FOUND", "RAG를 찾을 수 없어요")
+    return rag
+
+
+async def get_owned_bot(db: AsyncSession, bot_id: str, user: User) -> Bot:
+    bot = await db.get(Bot, bot_id)
+    if bot is None or bot.user_id != user.user_id:
+        raise ApiError(404, "NOT_FOUND", "봇을 찾을 수 없어요")
+    return bot

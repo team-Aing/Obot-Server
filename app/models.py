@@ -9,6 +9,7 @@ from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
@@ -26,12 +27,17 @@ TABLE_ARGS = {"mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_0900_ai_ci"}
 
 
 def utcnow() -> datetime:
-    """Naive UTC: MySQL DATETIME has no zone; serialize with a `Z` suffix."""
+    """Naive UTC: MySQL DATETIME has no zone. Responses use `UtcDatetime` (app.schemas)."""
     return datetime.now(UTC).replace(tzinfo=None)
 
 
 def new_id(prefix: str) -> str:
     return f"{prefix}{secrets.token_hex(6)}"
+
+
+def ts() -> DateTime:
+    """Microsecond timestamps on MySQL too (DATETIME defaults to whole seconds there)."""
+    return DateTime().with_variant(mysql.DATETIME(fsp=6), "mysql")
 
 
 def bin_str(length: int) -> String:
@@ -41,7 +47,12 @@ def bin_str(length: int) -> String:
 
 class User(Base):
     __tablename__ = "users"
-    __table_args__ = TABLE_ARGS
+    __table_args__ = (
+        CheckConstraint(
+            "github_id IS NOT NULL OR datagsm_id IS NOT NULL", name="ck_users_identity"
+        ),
+        TABLE_ARGS,
+    )
 
     user_id: Mapped[str] = mapped_column(String(32), primary_key=True)
     github_id: Mapped[int | None] = mapped_column(BigInteger, unique=True)
@@ -51,7 +62,7 @@ class User(Base):
     avatar_url: Mapped[str | None] = mapped_column(String(512))
     role: Mapped[str] = mapped_column(String(16), default="user")  # user | admin
     is_new: Mapped[bool] = mapped_column(Boolean, default=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(ts(), default=utcnow)
 
 
 class UserSession(Base):
@@ -63,8 +74,8 @@ class UserSession(Base):
     session_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.user_id", ondelete="CASCADE"))
     csrf_token: Mapped[str] = mapped_column(String(64))
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
-    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(ts(), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(ts())
 
 
 class Rag(Base):
@@ -81,8 +92,8 @@ class Rag(Base):
     embedding_provider: Mapped[str | None] = mapped_column(String(100))
     embedding_model: Mapped[str | None] = mapped_column(String(200))
     target: Mapped[dict[str, Any] | None] = mapped_column(JSON)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+    created_at: Mapped[datetime] = mapped_column(ts(), default=utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(ts(), default=utcnow, onupdate=utcnow)
 
 
 class Document(Base):
@@ -103,13 +114,13 @@ class Document(Base):
     error: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     storage_path: Mapped[str | None] = mapped_column(String(512))
     content_hash: Mapped[str | None] = mapped_column(String(64))
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+    created_at: Mapped[datetime] = mapped_column(ts(), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(ts(), default=utcnow, onupdate=utcnow)
 
 
 class Bot(Base):
     __tablename__ = "bots"
-    __table_args__ = TABLE_ARGS
+    __table_args__ = (UniqueConstraint("rag_id", "slug", name="uq_bots_rag_slug"), TABLE_ARGS)
 
     bot_id: Mapped[str] = mapped_column(String(32), primary_key=True)
     user_id: Mapped[str] = mapped_column(
@@ -125,8 +136,8 @@ class Bot(Base):
     system_prompt: Mapped[str] = mapped_column(Text, default="")
     status: Mapped[str] = mapped_column(String(16), default="draft")
     pr_number: Mapped[int | None] = mapped_column(Integer)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+    created_at: Mapped[datetime] = mapped_column(ts(), default=utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(ts(), default=utcnow, onupdate=utcnow)
 
 
 class PullRequest(Base):
@@ -143,10 +154,13 @@ class PullRequest(Base):
     branch: Mapped[str] = mapped_column(bin_str(255))
     progress: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     files: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    # what this PR carries, so the merge webhook (§5.2) updates exactly these
+    doc_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    bot_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
     mergeable: Mapped[bool | None] = mapped_column(Boolean)
     error: Mapped[dict[str, Any] | None] = mapped_column(JSON)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+    created_at: Mapped[datetime] = mapped_column(ts(), default=utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(ts(), default=utcnow, onupdate=utcnow)
 
 
 class ApiKey(Base):
@@ -161,8 +175,8 @@ class ApiKey(Base):
     prefix: Mapped[str] = mapped_column(String(32))
     key_hash: Mapped[str] = mapped_column(String(64), unique=True)
     key_encrypted: Mapped[str] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
-    revoked_at: Mapped[datetime | None] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(ts(), default=utcnow)
+    revoked_at: Mapped[datetime | None] = mapped_column(ts())
 
 
 class UsageRecord(Base):

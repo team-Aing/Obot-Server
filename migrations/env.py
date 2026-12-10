@@ -13,17 +13,17 @@ config = context.config
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 import app.models  # noqa: E402,F401  registers every table on Base.metadata
-from app.config import get_settings  # noqa: E402
+from app.config import require_database_url  # noqa: E402
 from app.db import Base  # noqa: E402
 
 target_metadata = Base.metadata
 
 # tests set sqlalchemy.url on the Config; otherwise use DATABASE_URL
 if not config.get_main_option("sqlalchemy.url"):
-    config.set_main_option("sqlalchemy.url", get_settings().database_url.replace("%", "%%"))
+    config.set_main_option("sqlalchemy.url", require_database_url().replace("%", "%%"))
 
 # other values from the config, defined by the needs of env.py,
 # can be acquired:

@@ -1,6 +1,7 @@
 """Shared fixtures: in-memory SQLite (tests only; production is MySQL 8), an app with the
 DB dependency overridden, and helpers that sign a user in."""
 
+import itertools
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
@@ -59,8 +60,17 @@ class SignedIn:
     client: httpx.AsyncClient
 
 
+_github_ids = itertools.count(1000)
+
+
 async def make_user(db: AsyncSession, *, login: str = "alice", role: str = "user") -> User:
-    user = User(user_id=new_id("u_"), github_login=login, name=login, role=role)
+    user = User(
+        user_id=new_id("u_"),
+        github_id=next(_github_ids),
+        github_login=login,
+        name=login,
+        role=role,
+    )
     db.add(user)
     await db.flush()
     return user

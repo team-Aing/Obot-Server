@@ -55,6 +55,7 @@ jobs:
           DATABASE_URL: mysql+asyncmy://root:obot@127.0.0.1:3306/obot?charset=utf8mb4
         run: |
           uv run alembic upgrade head
+          uv run alembic check
           uv run alembic downgrade base
           uv run alembic upgrade head
 

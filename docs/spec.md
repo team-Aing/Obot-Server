@@ -333,6 +333,7 @@ See §9 for the exact file set and rules.
 | 422 | `INVALID_FILE` | Unsupported/unparseable file |
 | 429 | `RATE_LIMITED` | Rate/usage limit |
 | 502 | `GITHUB_ERROR` / `LLM_ERROR` | Upstream failure |
+| 500 | `INTERNAL_ERROR` | Unexpected server error; details are logged, never returned |
 | 503 | `SERVICE_UNAVAILABLE` | A dependency (MySQL) is down — `GET /health` only |
 
 ### 7.2 Endpoint index
