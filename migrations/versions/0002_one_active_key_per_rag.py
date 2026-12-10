@@ -18,20 +18,19 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    # batch: SQLite cannot ALTER TABLE ADD a STORED generated column, so it recreates the table
+    # batch: SQLite can only add constraints by recreating the table
     with op.batch_alter_table("api_keys") as batch:
-        batch.add_column(
-            sa.Column(
-                "active_rag_id",
-                sa.String(length=32),
-                sa.Computed("CASE WHEN revoked_at IS NULL THEN rag_id END", persisted=True),
-                nullable=True,
-            )
-        )
+        batch.add_column(sa.Column("active_rag_id", sa.String(length=32), nullable=True))
+    op.execute("UPDATE api_keys SET active_rag_id = rag_id WHERE revoked_at IS NULL")
+    with op.batch_alter_table("api_keys") as batch:
         batch.create_unique_constraint("uq_api_keys_active_rag_id", ["active_rag_id"])
+        batch.create_check_constraint(
+            "ck_api_keys_active", "(revoked_at IS NULL) = (active_rag_id IS NOT NULL)"
+        )
 
 
 def downgrade() -> None:
     with op.batch_alter_table("api_keys") as batch:
+        batch.drop_constraint("ck_api_keys_active", type_="check")
         batch.drop_constraint("uq_api_keys_active_rag_id", type_="unique")
         batch.drop_column("active_rag_id")

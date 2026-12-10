@@ -48,6 +48,7 @@ async def issue_key(db: AsyncSession, rag_id: str) -> tuple[ApiKey, str]:
         prefix=raw[:SHOWN_PREFIX_LEN],
         key_hash=_hash(raw),
         key_encrypted=_fernet().encrypt(raw.encode()).decode(),
+        active_rag_id=rag_id,
     )
     db.add(key)
     await db.flush()
@@ -72,7 +73,7 @@ async def revoke_keys(db: AsyncSession, rag_id: str) -> list[str]:
     keys = (await db.execute(q)).scalars().all()
     now = utcnow()
     for key in keys:
-        key.revoked_at = now
+        key.revoked_at, key.active_rag_id = now, None
     await db.flush()
     return [k.prefix for k in keys]
 

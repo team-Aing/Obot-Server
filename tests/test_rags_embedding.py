@@ -200,3 +200,13 @@ async def test_db_allows_only_one_active_key_per_rag(db, user_client):
     await keys.revoke_keys(db, rag_id)
     await keys.issue_key(db, rag_id)  # fine once the old one is revoked
     await db.commit()
+
+
+async def test_db_rejects_inconsistent_active_marker(db, user_client):
+    from sqlalchemy.exc import IntegrityError
+
+    rag_id = await _create(user_client.client)
+    (key,) = await _keys(db, rag_id)
+    key.revoked_at = key.created_at  # revoked but still marked active
+    with pytest.raises(IntegrityError):
+        await db.flush()
