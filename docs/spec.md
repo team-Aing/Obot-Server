@@ -105,7 +105,11 @@ Core principles:
   - Nothing else. The server must only ever push to branches starting with `obot/` and must never push to the base branch. Wider permissions may be added later.
 - **Session:** server-side session, delivered as an HttpOnly, Secure, SameSite cookie. `state` param required on OAuth to prevent CSRF.
 - **First login:** create the account, set `is_new=true`, redirect to `/welcome`. Returning users → `/`.
-- **DataGSM login:** button exists in the design. **Not MVP; account-linking with GitHub TBD** (PRs require a GitHub link).
+- **DataGSM login (MVP):** "Continue with DataGSM" is a second sign-in method (OAuth2 `code` + `state`, same flow as GitHub). DataGSM client id/secret and endpoint URLs come from server env (`DATAGSM_CLIENT_ID`, `DATAGSM_CLIENT_SECRET`, `DATAGSM_AUTH_URL`, `DATAGSM_TOKEN_URL`, `DATAGSM_USERINFO_URL`). Exact DataGSM endpoints and profile fields: check DataGSM's docs before implementing.
+- **Account identities:** one OBot account can hold a GitHub identity, a DataGSM identity, or both.
+  - Calling a login endpoint **while signed in** links that identity to the current account instead of creating a new session.
+  - Linking an identity that already belongs to another OBot account → `409 CONFLICT`. Accounts are never auto-merged.
+  - A DataGSM-only account can sign in and use every screen, but **repo and PR steps require a linked GitHub identity**. At RAG wizard ③, `GET /github/repos` returns `github_connected: false` + `connect_url` (the GitHub login URL in link mode). After linking, the GitHub App install flow continues as usual.
 
 ### 4.3 Ownership rule
 
@@ -128,7 +132,7 @@ User 1─1 UserSettings
 
 | Entity | Key fields |
 |---|---|
-| **User** | `user_id`, `github_id`, `github_login`, `name`, `avatar_url`, `role` (`user`/`admin`), `is_new`, `created_at` |
+| **User** | `user_id`, `github_id?` (unique), `github_login?`, `datagsm_id?` (unique), `name`, `avatar_url`, `role` (`user`/`admin`), `is_new`, `created_at` — at least one of `github_id` / `datagsm_id` is set |
 | **Rag** | `rag_id`, `user_id`, `name` (Korean allowed, unique per user), `status`, `embedding_mode`, `embedding_provider?`, `embedding_model?`, `target {repo, base_branch, head_branch, auto_router}?`, `pending_changes` (derived), `created_at`, `updated_at` |
 | **Document** | `doc_id`, `rag_id`, `name` (display), `slug` (immutable), `filename`, `format` (`json`/`jsonl`/`csv`), `records`, `fields`, `status`, `progress`, `changed` (replaced/renamed since last merged PR), `error?`, raw file storage ref |
 | **Bot** | `bot_id`, `user_id`, `rag_id`, `name`, `slug`, `doc_ids[]`, `role`, `tone`, `language`, `system_prompt`, `status`, `pr_number?`, `updated_at` |
@@ -184,11 +188,13 @@ MVP: ✅ = MVP, ⏳ = later, ❌ = not in MVP.
 ### F-01 Landing page ✅
 Static content served by the web client. Server: no work beyond auth endpoints.
 
-### F-02 GitHub login ✅
-- AC1: `GET /auth/github/login` redirects to GitHub with scope `read:user` and a random `state` stored server-side.
+### F-02 Login — GitHub & DataGSM ✅
+- AC1: `GET /auth/github/login` redirects to GitHub with scope `read:user` and a random `state` stored server-side. `GET /auth/datagsm/login` does the same for DataGSM.
 - AC2: Callback with invalid/missing `state` or `code` → 400, no session.
-- AC3: First login creates a User with `is_new=true` and redirects to `/welcome`; returning user redirects to `/`.
+- AC3: First login (either provider) creates a User with `is_new=true` and redirects to `/welcome`; returning user redirects to `/`.
 - AC4: Logout deletes the session (204). RAGs and bots remain.
+- AC5: Login while signed in links the identity to the current account and redirects back (`/` or the `next` URL). Identity already linked elsewhere → 409, nothing changes.
+- AC6: A DataGSM-only user gets `github_connected: false` from `GET /users/me` and `GET /github/repos`. `PUT /rags/{id}/target` and PR creation return 403 until GitHub is linked.
 
 ### F-03 Main & welcome ✅ (stats ⏳)
 - Top menu: Home · My Data (RAGs) · Bots · Settings.
@@ -214,7 +220,7 @@ Static content served by the web client. Server: no work beyond auth endpoints.
 - Claude fills each document's template slots (field mapping, chunking, prompt) according to the document's type and shape (see §8).
 
 ### F-06 RAG wizard ③ — repo & branch ✅
-- `GET /github/repos` lists repos accessible through the user's GitHub App installations: `full_name`, `default_branch`, `private`, `language`, `fastapi_app` (path or `null`), `pushed_at`, `recently_used`. Recently used first. Supports `page`, `q`. No repos → `repos: []` + `install_url`.
+- `GET /github/repos` lists repos accessible through the user's GitHub App installations: `full_name`, `default_branch`, `private`, `language`, `fastapi_app` (path or `null`), `pushed_at`, `recently_used`. Recently used first. Supports `page`, `q`. No repos → `repos: []` + `install_url`. No linked GitHub identity → `repos: []`, `github_connected: false`, `connect_url`.
 - FastAPI detection: find the file that instantiates `FastAPI()` (e.g. `app/main.py`). `null` if not found.
 - `GET /github/repos/{owner}/{repo}/branches` lists branches.
 - `PUT /rags/{id}/target` saves `repo`, `base_branch`, `head_branch` (default `obot/{romanized-name}`), `auto_router`.
@@ -357,8 +363,8 @@ Owner: **M** = Shin Mingi, **G** = Lee Geonwoo.
 | 35 | GET | `/users/me/settings` | F-18 | user | ❌ | M |
 | 36 | PATCH | `/users/me/settings` | F-18 | user | ❌ | M |
 | 37 | DELETE | `/users/me` | F-18 | user | ❌ | M |
-| 38 | GET | `/auth/datagsm/login` | F-02 | public | ❌ | M |
-| 39 | GET | `/auth/datagsm/callback` | F-02 | public | ❌ | M |
+| 38 | GET | `/auth/datagsm/login` | F-02 | public | ✅ | M |
+| 39 | GET | `/auth/datagsm/callback` | F-02 | public | ✅ | M |
 
 ### 7.3 Endpoint details
 
@@ -368,11 +374,17 @@ Owner: **M** = Shin Mingi, **G** = Lee Geonwoo.
 
 **`GET /auth/github/callback?code&state`** → verify `code`/`state`, create session. `302 /welcome` (new user) or `302 /` + `Set-Cookie`.
 
+**`GET /auth/datagsm/login`** → `302` to DataGSM.
+
+**`GET /auth/datagsm/callback?code&state`** → same behavior as the GitHub callback (new user → `/welcome`, returning → `/`, signed in → link identity, already linked elsewhere → 409).
+
+Both login endpoints accept an optional `next` query param (a relative path only) for the redirect after linking.
+
 **`POST /auth/logout`** → `204`.
 
 **`GET /users/me`**
 ```json
-{"user_id":"u_1","github_login":"lkw-k","name":"...","avatar_url":"...","role":"user","is_new":true}
+{"user_id":"u_1","github_login":"lkw-k","name":"...","avatar_url":"...","role":"user","is_new":true,"github_connected":true,"datagsm_connected":false}
 ```
 
 **`GET /dashboard/summary`** ⏳
@@ -765,6 +777,7 @@ The generated code picks the answer LLM by which key is set.
 | Upload limit | 50 MB per file, no record-count limit for now |
 | OBot key storage | Reversible encryption (re-copy allowed) |
 | Embed key unit | One key per RAG (`obk_live_...`). The settings screen's per-account token is dropped. |
+| DataGSM login | In MVP. Second sign-in method; GitHub link required only for repo/PR steps; login-while-signed-in links identities; no auto-merge (§4.2) |
 | Document slug | From filename |
 | Slug collisions | Unique per target repo; auto-rename before first merge, 409 after (§5.3) |
 | GitHub App permissions | Minimum for PRs: `contents: write`, `pull_requests: write`, `metadata: read` |
@@ -775,7 +788,7 @@ The generated code picks the answer LLM by which key is set.
 ### 12.0.1 Still open (ask before implementing)
 
 1. **OBot LLM:** confirmed as the 3rd answer-LLM option (`OBOT_LLM_KEY`). Still open: an OpenAI-compatible `/chat/completions` next to the embedding API? Same key as `OBOT_EMBED_KEY` or a separate one? Free tier / usage limits? (Not MVP-blocking.)
-2. **DataGSM login:** MVP or not; how to link to a GitHub account. (Not MVP.)
+2. **DataGSM API details:** OAuth endpoint URLs, scopes, and which profile fields to map to `name` / `avatar_url`. Check DataGSM's docs.
 3. **PR branch default:** settings `pr_branch` (`obot/setup`) vs wizard default `obot/{romanized-name}`. Use the setting as a prefix? (Settings are not MVP; use the wizard default for now.)
 4. **OBot embedding model** choice (determines `dim`).
 
