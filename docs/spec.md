@@ -295,8 +295,8 @@ See §9 for the exact file set and rules.
 - Rate limits per key (requests/min, tokens/day), configured via server env. Values are set after testing, before release (§12.0); until then no limit is enforced.
 
 ### F-16 Admin dashboard ✅
-- `GET /admin/stats?period=7d|30d|all`: users, rags, documents, bots, pull_requests, embedding_tokens.
-- `GET /admin/recent?limit`: recent RAGs (user, document count, mode) and bots (user, RAG name).
+- `GET /admin/stats?period=7d|30d|all` (default `30d`): users, rags, documents, bots, pull_requests created in the period, and embedding_tokens used in it. Unknown period → 400.
+- `GET /admin/recent?limit` (default 10, 1–50): newest RAGs (user, document count, mode) and bots (user, RAG name). `user` is the GitHub login, or the name for DataGSM-only accounts; a draft RAG's `name` may be `null`.
 - Non-admin → 403.
 
 ### F-17 Deployment ✅
