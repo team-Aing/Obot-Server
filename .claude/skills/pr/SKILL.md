@@ -51,7 +51,7 @@ BODY
 ## 5. Merge (once the latest review has no high-severity issue)
 
 1. `git fetch origin && git pull --no-rebase origin main`. If this brought in new commits, run `bash scripts/verify.sh` and push; if they touch the same files as the PR, repeat step 3.
-2. `gh pr view <number> --json mergeable,mergeStateStatus` — must be `MERGEABLE` and not `DIRTY`/`BLOCKED`. Otherwise go back to 1 or report why.
+2. Check: `gh pr checks <number>` shows every check passing (a repo with no checks yet reports none, which is fine), and `gh pr view <number> --json isDraft,mergeStateStatus` shows `isDraft: false` and `mergeStateStatus` `CLEAN` (or `HAS_HOOKS`). `UNKNOWN` means GitHub is still computing: wait a few seconds and query again. `BEHIND`/`DIRTY` → back to step 1; `UNSTABLE`/`BLOCKED` → fix the failing check or report why.
 3. `gh pr merge <number> --merge` (keep the branch).
 4. `git switch main && git pull origin main`.
 

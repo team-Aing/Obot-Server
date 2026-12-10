@@ -47,13 +47,15 @@ Do not read the whole spec. List the headings (`grep -n "^##" docs/spec.md`) and
 
 Follow this order every time. Do not skip or reorder steps.
 
-1. **Branch** from the latest `main`: `git switch main && git pull origin main && git switch -c feat/t1-<topic>`.
+1. **Branch** from the latest `main`, one branch per feature: `git switch main && git pull origin main && git switch -c <prefix>/<topic>` (prefixes and naming in §15.1).
 2. **Implement and test** inside your scope.
 3. **Commit** every finished task, one commit per task, after tests and lint pass (`commit` skill).
 4. **Pull** the latest `main` into the branch before every push: `git fetch origin && git pull --no-rebase origin main`. Resolve conflicts on the branch, keeping both sides' intent, then re-run tests. Use merge, not rebase, so no force push is ever needed.
 5. **Verify and push** when the user asks to push or open a PR: `bash scripts/verify.sh` must pass (`push` skill).
 6. **Open a PR and review it** with the `code-reviewer` agent; post the review as a PR comment. Fix every high-severity issue, commit, pull, push, and review again (`pr` skill).
-7. **Merge** once the latest review has no high-severity issue, without waiting to be asked: pull `main` once more, confirm `gh pr view <n> --json mergeable,mergeStateStatus` is clean, `gh pr merge <n> --merge`, then `git switch main && git pull origin main`.
+7. **Merge** once the latest review has no high-severity issue, without waiting to be asked: pull `main` once more, confirm `gh pr checks <n>` all pass and `mergeStateStatus` is `CLEAN` (re-query on `UNKNOWN`), `gh pr merge <n> --merge`, then `git switch main && git pull origin main`.
+
+A request to open a PR covers the re-pushes in steps 6–7.
 
 Never `--force` push, never `--no-verify`, never merge with failing checks, an open high-severity issue, or a conflict.
 
@@ -67,7 +69,7 @@ bash scripts/verify.sh          # pre-push checks (§15.4)
 
 ## Harness
 
-- Plugin: **Superpowers** is enabled in `.claude/settings.json`. Each developer installs it once: `/plugin install superpowers@claude-plugins-official`. Use its skills for brainstorming, planning, TDD, and debugging.
+- Plugin: **Superpowers** is enabled in `.claude/settings.json`. Each developer installs it once: `/plugin install superpowers@claude-plugins-official`. Use its skills for brainstorming, planning, TDD, and debugging. Superpowers is Claude Code only; Codex has no equivalent, so plan and debug there without a skill.
 - Project skills: `commit` (§15.2), `push` (§15.3–15.4), `pr` (§15.5–15.6, runs the `code-reviewer` agent and merges), `test`, `write-test`, `review-diff`, `refactor-safely`, `security-checklist`, `api-design`, `docker`, `handle-feedback`, `resolve-reviews`, `find-skill`.
 - Agents: `code-reviewer`, `contradiction-finder`, `doc-polisher`, `prompt-polisher`, `web-researcher`.
 - Hooks (`.claude/hooks/`) block irreversible commands (force push, `reset --hard`, …) and secrets in files or printed from `.env`. They need `jq` on `PATH`; without it they silently allow everything.

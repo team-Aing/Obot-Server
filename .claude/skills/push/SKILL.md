@@ -1,6 +1,6 @@
 ---
 name: push
-description: Sync with main, verify, and push the current branch, following docs/spec.md §15.3–15.4. Use ONLY when the user asks to push or to open a PR — never push on your own initiative.
+description: Sync with main, verify, and push the current branch, following docs/spec.md §15.3–15.4. Use ONLY when the user asks to push or to open a PR (that request also covers re-pushes during review fixes and before merge) — never push on your own initiative.
 ---
 
 # Push (spec §15.3–15.4)

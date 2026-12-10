@@ -7,6 +7,11 @@ cd "$(dirname "$0")/.." || exit 1
 
 failed=0
 
+if ! git fetch origin --quiet; then
+    echo "FAIL  git fetch origin (steps 5-6 need an up-to-date origin/main)"
+    exit 1
+fi
+
 run_step() {
     local label="$1"
     shift
@@ -47,7 +52,6 @@ check_tests() {
 }
 
 check_forbidden_files() {
-    git fetch origin --quiet || return 1
     local bad
     bad="$(git diff --name-only origin/main...HEAD \
         | grep -E '(^|/)\.env($|\.)|^storage/|^\.obot_cache/' \
