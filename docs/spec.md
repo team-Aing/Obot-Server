@@ -292,7 +292,7 @@ See §9 for the exact file set and rules.
 - Auth: `Authorization: Bearer {OBOT_EMBED_KEY}`. Missing/invalid/revoked → 401. Over limit → 429.
 - Usage (requests, tokens) aggregated per key per day.
 - **Model ids are versioned and frozen.** `obot-embed-v1` = Qwen3-Embedding-4B, 1024 dims, L2-normalized. The vectors behind an id must never change, because indexes committed in users' repos were built with it. A new model gets a new id. Old ids keep being served until no merged RAG uses them; moving a RAG to a new model happens through a change PR that re-embeds everything.
-- Rate limits per key (requests/min, tokens/day): values **TBD**, configured via server env.
+- Rate limits per key (requests/min, tokens/day), configured via server env. Values are set after testing, before release (§12.0); until then no limit is enforced.
 
 ### F-16 Admin dashboard ✅
 - `GET /admin/stats?period=7d|30d|all`: users, rags, documents, bots, pull_requests, embedding_tokens.
@@ -832,6 +832,7 @@ The generated code picks the answer LLM by which key is set.
 | DataGSM login | In MVP. Second sign-in method; GitHub link required only for repo/PR steps; login-while-signed-in links identities; no auto-merge (§4.2) |
 | Document slug | From filename |
 | Slug collisions | Unique per target repo; auto-rename before first merge, 409 after (§5.3) |
+| Rate / usage limits | Embedding and OBot LLM limits per key (requests/min, tokens/day, free tier) are set after testing, before release (decided 2026-12-11). Build the env-configured mechanism; no limit is enforced until values are set |
 | RAGs per repo | One RAG per target repo (option A, decided 2026-12-11). `PUT /rags/{id}/target` returns 409 if another RAG targets it; add documents to that RAG instead (F-06) |
 | GitHub App permissions | Minimum for PRs: `contents: write`, `pull_requests: write`, `metadata: read` |
 | User embedding | Any OpenAI-compatible endpoint, user's responsibility; OBot keeps no provider list |
@@ -843,10 +844,9 @@ The generated code picks the answer LLM by which key is set.
 
 ### 12.0.1 Still open (ask before implementing)
 
-1. **OBot LLM key:** same value as `OBOT_EMBED_KEY` or a separately issued key? Free tier / usage limits? (The model and API shape are decided.)
+1. **OBot LLM key:** same value as `OBOT_EMBED_KEY` or a separately issued key? (The model and API shape are decided; limits are set before release, §12.0.)
 2. **DataGSM API details:** OAuth endpoint URLs, scopes, and which profile fields to map to `name` / `avatar_url`. Check DataGSM's docs.
 3. **PR branch default:** settings `pr_branch` (`obot/setup`) vs wizard default `obot/{romanized-name}`. Use the setting as a prefix? (Settings are not MVP; use the wizard default for now.)
-4. **Embedding / LLM API rate limits:** requests/min and tokens/day per key.
 
 ### 12.1 README inconsistencies (fixed 2026-12-10)
 
