@@ -58,21 +58,29 @@ Core principles:
 
 ## 3. Tech Stack
 
-> **Proposed defaults — confirm before Phase 1.** Agents must not swap these without approval.
+> **Confirmed:** Python, FastAPI, MySQL. Other rows are proposed defaults.
+> Agents must not swap any of these without approval.
 
-| Area | Choice |
-|---|---|
-| Language | Python 3.12 |
-| Package manager | `uv` |
-| Web framework | FastAPI + Pydantic v2 |
-| DB | PostgreSQL, SQLAlchemy 2.x (async), Alembic migrations |
-| Background jobs | Async job runner for PR creation and document parsing (e.g. `arq` + Redis). Jobs must survive the browser closing. |
-| GitHub | GitHub OAuth App (login, `read:user`) + GitHub App (repo access) via `httpx` |
-| AI | Anthropic SDK, Claude Sonnet (prompt drafting, RAG config generation) |
-| Embedding | OBot-hosted embedding model behind an OpenAI-compatible API (model: **TBD**) |
-| Tests | `pytest`, `pytest-asyncio`, `httpx.AsyncClient` |
-| Lint/format | `ruff` |
-| Deploy | Docker, single server (SV) hosting web + embedding server; all production secrets in server `.env` |
+| Area | Choice | Status |
+|---|---|---|
+| Language | Python 3.12 | ✅ confirmed |
+| Web framework | FastAPI + Pydantic v2 | ✅ confirmed |
+| DB | **MySQL 8**, SQLAlchemy 2.x (async, `asyncmy` driver), Alembic migrations | ✅ confirmed |
+| Package manager | `uv` | proposed |
+| Background jobs | Async job runner for PR creation and document parsing (e.g. `arq` + Redis). Jobs must survive the browser closing. | proposed |
+| Templating | Jinja2 (template skeletons in §8.1) | proposed |
+| GitHub | GitHub OAuth App (login, `read:user`) + GitHub App (repo access) via `httpx` | proposed |
+| AI | Anthropic SDK, Claude Sonnet — fills template slots (§8) and drafts bot prompts. Uses **OBot's own** `ANTHROPIC_API_KEY` from the server `.env`, never the user's key. | proposed |
+| Embedding | OBot-hosted embedding model behind an OpenAI-compatible API (model: **TBD**) | TBD |
+| Tests | `pytest`, `pytest-asyncio`, `httpx.AsyncClient` | proposed |
+| Lint/format | `ruff` | proposed |
+| Deploy | Docker, single server (SV) hosting web + embedding server; all production secrets in server `.env` | proposed |
+
+**MySQL rules**
+- Charset/collation: `utf8mb4` / `utf8mb4_0900_ai_ci` for every table (Korean names, emoji-safe).
+- Structured fields (`target`, `doc_ids`, `progress`, `files`, `error`) use MySQL `JSON` columns.
+- Uniqueness that is case-sensitive (slugs, branch names) uses a binary collation (`utf8mb4_bin`) on that column.
+- Large uploaded files and index artifacts are **not** stored in MySQL — store them on disk/object storage and keep only the path + content hash in the DB.
 
 ---
 
@@ -195,7 +203,7 @@ Static content served by the web client. Server: no work beyond auth endpoints.
   - On success report `records` and `fields`.
 - Wizard cannot proceed while any document is `processing` or `error` (enforced at PR creation: 400).
 - File size / record limits: **TBD** (currently reviewing up to ~150 MB). Exceeding → 413 `FILE_TOO_LARGE`.
-- RAG generation must instruct the LLM to build a RAG configuration suited to each document's type/shape (see §8).
+- Claude fills each document's template slots (field mapping, chunking, prompt) according to the document's type and shape (see §8).
 
 ### F-06 RAG wizard ③ — repo & branch ✅
 - `GET /github/repos` lists repos accessible through the user's GitHub App installations: `full_name`, `default_branch`, `private`, `language`, `fastapi_app` (path or `null`), `pushed_at`, `recently_used`. Recently used first. Supports `page`, `q`. No repos → `repos: []` + `install_url`.
@@ -569,28 +577,80 @@ Owner: **M** = Shin Mingi, **G** = Lee Geonwoo.
 
 ---
 
-## 8. RAG Generation Pipeline
+## 8. RAG Generation: Template + Claude Fill
 
-Runs as a background job for every PR (`create` / `update`; `bot` skips steps 1–2).
+**Core model: OBot provides the skeleton of every generated file; Claude only fills it in.**
 
-1. **organize_documents** — parse each document into records.
-   - JSON: top-level array of objects, or an object containing one array of objects. Otherwise `INVALID_FILE`.
-   - JSONL: one JSON object per line; blank lines ignored; any invalid line → `INVALID_FILE` with line number.
-   - CSV: header row required; UTF-8 (BOM tolerated).
-   - Compute `records`, `fields` (union of keys/columns).
-   - Ask Claude Sonnet to produce a per-document RAG config based on the document's shape (which fields to embed as text, which are numeric/filterable, ID field, display fields). Output written to `obot_rag/data/config.json`; auto-generated answer prompt to `obot_rag/data/prompt.md`.
-2. **build_index** — record-level chunks (1 record = 1 retrieval unit; very long text fields may be split, keeping the record ID).
-   - `obot` mode: OBot embeds the records with its own model and builds the index during the PR job.
-   - `user` mode: OBot cannot embed (no key) → generated code embeds at service startup. **TBD confirm.**
-3. **commit_branch** — create head branch from base, commit all files in one commit.
-4. **open_pr** — open the PR with a description: what was added, keys to set in `.env`, next steps (set keys → review & merge → call the chatbot).
+- The OBot team writes and versions all templates in this repo.
+- For each document, Claude (Sonnet, OBot's server key) receives the document's schema and samples and returns **values for the template slots** as structured JSON.
+- OBot validates those values, then renders the templates with Jinja2.
+- **Claude never writes code files and never changes fixed files.** Claude's output contains only data: field names, enum choices, numbers, and prose for prompts. All executable code comes from `templates/obot_rag/fixed/`.
+
+### 8.1 Template layout (in this repo)
+
+```
+templates/
+  VERSION                       # template version, written into generated config
+  obot_rag/
+    fixed/                      # copied as-is into the PR — no slots
+      router.py                 # /obot/rag/{slug}/chat, /obot/bots/{slug}/chat, /obot/health
+      loader.py                 # loads data/, config, chunking, prompts, bots
+      chunker.py                # executes chunking.json
+      retriever.py              # hybrid search (keyword + embedding) + aggregate queries
+      embed_client.py           # OpenAI-compatible client (OBot or user base_url)
+      llm/                      # Claude / OpenAI / OBot LLM adapters, picked by which key is set
+    fill/                       # Jinja2 skeletons with slots filled from Claude's output
+      config.json.j2
+      chunking.json.j2
+      prompt.md.j2
+      bot.md.j2
+```
+
+### 8.2 Slots Claude fills
+
+| Template | Slots (per document unless noted) | Validation |
+|---|---|---|
+| `config.json.j2` | `id_field`, `text_fields[]`, `numeric_fields[]`, `filter_fields[]`, `display_fields[]`, `doc_summary` (1–2 lines) | Every field name must exist in the parsed schema; `numeric_fields` must be numeric in ≥95% of sampled records; `id_field` unique in the document (fallback: row index) |
+| `chunking.json.j2` | `strategy` ∈ `record` \| `record_split` \| `field_group`, `max_chars`, `overlap`, `record_template` (e.g. `"상품명: {name}\n가격: {price}"`) | Strategy from the enum only; `record_template` may reference existing fields only; `200 ≤ max_chars ≤ 4000`; `0 ≤ overlap < max_chars` |
+| `prompt.md.j2` | `service_context`, per-document `description`, `answer_rules[]`, `aggregate_hint` (per RAG) | Length limits; no key-like strings; no template syntax injected |
+| `bot.md.j2` | `system_prompt` (from `POST /bots/prompt-draft`, edited by the user) | Deterministic parts (doc slugs, bot slug, tone, language) are filled by OBot, not by Claude |
+
+Chunking is always **record-based**: one record is the smallest unit, and `record_split` only splits a long record while keeping its `id_field` on every piece. The strategy names map to fixed code in `chunker.py`; adding a strategy means changing the template, not the prompt.
+
+### 8.3 Claude call rules
+
+- **Input:** the parsed schema (field names, inferred types, null rate, distinct-count estimates), up to 20 sampled records (long values truncated), the document name, the filename, and the template's slot schema. **Never the full file.**
+- **Output:** a structured JSON response (tool use / JSON schema) parsed into Pydantic models.
+- **On validation failure:** retry up to 2 times with the validation errors included in the prompt. If it still fails, use the deterministic default (`strategy: record`, all string fields as `text_fields`, numeric columns as `numeric_fields`). Record `config_source: "default"` in `config.json` and surface it in the PR description.
+- **Cache:** fill results are keyed by `(document content hash, template VERSION)` and reused on retries and unchanged documents.
+- **Failure:** an Anthropic API error after retries ends the PR with `502 LLM_ERROR`. Parsed records are kept for the retry.
+- **Untrusted input:** sampled record values are user data. Pass them as clearly delimited data, never as instructions, and rely on the slot validation above to reject anything outside the schema.
+
+### 8.4 Pipeline steps
+
+Runs as a background job for every PR (`create` / `update`; `bot` skips steps 1–2). Progress steps match §5.2.
+
+1. **organize_documents**
+   - Parse each document into records:
+     - JSON: a top-level array of objects, or an object containing one array of objects. Anything else → `INVALID_FILE`.
+     - JSONL: one JSON object per line. Blank lines are ignored; any invalid line → `INVALID_FILE` with its line number.
+     - CSV: header row required; UTF-8, BOM tolerated.
+   - Compute `records` and `fields` (the union of keys/columns).
+   - Run the Claude fill (§8.3) for `config.json`, `chunking.json`, and `prompt.md`.
+2. **build_index**
+   - Chunk each document with `chunking.json`.
+   - `obot` mode: OBot embeds the chunks with its own model and builds the index during the PR job.
+   - `user` mode: OBot cannot embed (it has no key), so the generated code embeds at service startup. **TBD confirm.**
+3. **commit_branch** — render templates, create the head branch from the base, and commit all files in one commit.
+4. **open_pr** — open the PR. The description covers what was added, which keys to set in `.env`, any `config_source: default` documents, and next steps (set keys → review & merge → call the chatbot).
 
 Rules:
-- Cache normalized records and index per document content hash; reuse on retry.
+- Cache normalized records, fill results, and the index per document content hash; reuse them on retry.
 - Never write any key value into any committed file.
 - Only one in-progress PR per RAG.
+- Every generated `config.json` includes `obot_template_version`.
 
-### 8.1 Retrieval behavior required in generated code
+### 8.5 Retrieval behavior required in generated code
 
 - **Hybrid search:** keyword (e.g. BM25) + semantic (embedding) combined.
 - **Aggregate questions** ("what's the most expensive item?") are answered by computing over the **full** document data (from `config.json` numeric fields), not just top-k chunks.
@@ -602,11 +662,12 @@ Rules:
 
 | Path | Kind | Notes |
 |---|---|---|
-| `obot_rag/` | template | Fixed template code (router, retriever, LLM adapters, loader). Versioned in this repo. |
-| `obot_rag/data/config.json` | generated | Per-document config from §8 |
-| `obot_rag/data/prompt.md` | generated | Auto-generated base answer prompt |
+| `obot_rag/*.py`, `obot_rag/llm/` | template | Copied from `templates/obot_rag/fixed/` as-is |
+| `obot_rag/data/config.json` | generated | Rendered from `config.json.j2` (§8.2) |
+| `obot_rag/data/chunking.json` | generated | Rendered from `chunking.json.j2` (§8.2) |
+| `obot_rag/data/prompt.md` | generated | Rendered from `prompt.md.j2` (§8.2) |
 | `obot_rag/data/...` | generated | Normalized records / index artifacts (format **TBD**) |
-| `obot_rag/bots/{bot_slug}.md` | bot | One file per bot: system prompt + selected doc slugs |
+| `obot_rag/bots/{bot_slug}.md` | bot | Rendered from `bot.md.j2`: system prompt + selected doc slugs |
 | `.env.example` | env_names | Key **names** only |
 | `app/main.py` (detected path) | router | Exactly 2 lines (import + `include_router`) when `auto_router=true` |
 | dependency file (`pyproject.toml` / `requirements.txt`) | dependency | Add required packages only |
@@ -692,7 +753,8 @@ The current `README.md` predates this spec:
 2. **RAG core** — F-04, F-05 (parsers + async parsing), F-08, F-09 CRUD.
 3. **GitHub** — App installation, repo/branch listing, FastAPI detection, target (F-06).
 4. **Keys & embedding** — F-10, F-15.
-5. **Generation & PR** — template `obot_rag/`, pipeline §8, PR job + polling (F-07, F-14), webhooks for status sync.
-6. **Bots** — F-11 → F-13, bot PRs.
-7. **Admin & deploy** — F-16, F-17.
-8. Later — ⏳ and ❌ items.
+5. **Templates** — `templates/obot_rag/fixed/` code + `fill/` skeletons + slot schemas (§8.1–8.2). Test that rendering with default slot values produces a working chatbot.
+6. **Generation & PR** — Claude fill (§8.3), pipeline (§8.4), PR job + polling (F-07, F-14), webhooks for status sync.
+7. **Bots** — F-11 → F-13, bot PRs.
+8. **Admin & deploy** — F-16, F-17.
+9. Later — ⏳ and ❌ items.
