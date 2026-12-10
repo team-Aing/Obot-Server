@@ -915,3 +915,70 @@ Two backend developers work in parallel. Endpoint ownership follows the Notion A
 2. **Task 2:** GitHub integration. **Task 1:** document processing + RAG setup + keys.
 3. **Task 1:** generation pipeline + OBot model servers. **Task 2:** management APIs + PR status + webhook.
 4. Both: bots, admin, deploy, end-to-end test (sign in → upload → PR → merge → chat).
+
+---
+
+## 15. Development Workflow
+
+**Each piece of work gets its own branch and reaches `main` through a PR.**
+
+### 15.1 Branches
+
+- Always branch from the latest `main`.
+- Names: `feat/t1-<topic>` (Task 1), `feat/t2-<topic>` (Task 2), `fix/<topic>`, `docs/<topic>`, `chore/<topic>`.
+- Implement only that branch's topic, inside your task's scope (§14). If you must touch the other task's modules, keep it minimal and explain why in the PR.
+
+```bash
+git switch main && git pull
+git switch -c feat/t1-templates
+```
+
+### 15.2 Commits: one commit per task
+
+- One commit per completed task (one request / one feature), not per file. Code, tests, and docs for that task go together.
+- Commit only after tests and lint pass. Stage files explicitly (`git add <file>`); never `git add .` with unrelated changes in the tree.
+- Format: `<type>(<scope>): <summary>` — English, imperative, lowercase, no period.
+  - type: `feat`, `fix`, `test`, `refactor`, `docs`, `chore`
+  - scope: `db`, `auth`, `github`, `rags`, `documents`, `bots`, `keys`, `embed`, `llm`, `pipeline`, `templates`, `admin`, `deploy`, `spec`, `harness`
+- Never commit `.env*` (except `.env.example`), `storage/`, or `.obot_cache/`.
+
+```
+feat(templates): add hybrid retriever and sql agent to obot_rag template
+```
+
+### 15.3 Push: only when asked, always verify first
+
+Never push unless the user asks. Before pushing run `bash scripts/verify.sh` (steps 1–5) and push only if all pass:
+
+1. Branch is not `main`.
+2. No uncommitted changes.
+3. `uv run ruff check .` and `uv run ruff format --check .` pass.
+4. `uv run pytest -q` passes.
+5. The diff against `origin/main` contains no `.env*` (except `.env.example`), `storage/`, or `.obot_cache/` files.
+
+Then check by hand: commits follow §15.2 and stay in scope; `git diff --stat origin/main...HEAD` shows no secrets or debug code.
+
+### 15.4 Pull requests: always with a code review
+
+Open a PR only when asked, after §15.3. Every PR gets a review from the `code-reviewer` agent, posted as a PR comment (GitHub does not allow approving your own PR). Fix any high-severity issue before merging.
+
+PR body:
+
+```markdown
+## Task
+Task 1 / Task 2 — <topic> (spec §14)
+
+## Changes
+- <one line per logical change>
+
+## Acceptance criteria
+- [ ] <the §6 ACs this PR covers>
+- [ ] ruff and pytest pass
+
+## Out-of-scope changes
+- <or "None">
+```
+
+### 15.5 Merge
+
+Merge only when asked: `gh pr merge <number> --merge`. Keep the branch.
