@@ -3,14 +3,15 @@ migrated MySQL 8 (CI sets it after `alembic upgrade head`)."""
 
 import asyncio
 import os
+import secrets
 from collections.abc import AsyncIterator
 
 import httpx
 import pytest
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.db import get_session
+from app.db import get_session, make_engine
 from app.main import create_app
 from app.models import ApiKey, Rag
 from tests.conftest import make_user, sign_in
@@ -21,7 +22,7 @@ pytestmark = pytest.mark.skipif(not MYSQL_URL, reason="needs OBOT_TEST_MYSQL_URL
 
 @pytest.fixture
 async def mysql_maker() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
-    engine = create_async_engine(MYSQL_URL, isolation_level="READ COMMITTED")
+    engine = make_engine(MYSQL_URL)  # the production engine settings, incl. READ COMMITTED
     yield async_sessionmaker(engine, expire_on_commit=False)
     await engine.dispose()
 
@@ -38,7 +39,9 @@ async def mysql_client(mysql_maker) -> AsyncIterator[httpx.AsyncClient]:
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
         async with mysql_maker() as db:
-            await sign_in(db, c, await make_user(db, login=f"race-{os.getpid()}-{id(c)}"))
+            user = await make_user(db, login=f"race-{secrets.token_hex(4)}")
+            user.github_id = secrets.randbelow(10**12)  # re-runnable on the same database
+            await sign_in(db, c, user)
         yield c
 
 
