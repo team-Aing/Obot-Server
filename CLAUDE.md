@@ -27,7 +27,8 @@ Do not read the whole spec. List the headings (`grep -n "^##" docs/spec.md`) and
 | Decisions, open questions, README fixes | §12 |
 | Build order | §13 |
 | **Task 1 / Task 2 split, handoffs** | §14 |
-| Branch / commit / sync / push / PR / merge | §15 |
+| Branch (one per feature) / commit / sync / push / PR / merge | §15 |
+| CI (implemented), CD (design, open questions) | §16 |
 
 ## Core rules
 
@@ -52,7 +53,7 @@ Follow this order every time. Do not skip or reorder steps.
 3. **Commit** every finished task, one commit per task, after tests and lint pass (`commit` skill).
 4. **Pull** the latest `main` into the branch before every push: `git fetch origin && git pull --no-rebase origin main`. Resolve conflicts on the branch, keeping both sides' intent, then re-run tests. Use merge, not rebase, so no force push is ever needed.
 5. **Verify and push** when the user asks to push or open a PR: `bash scripts/verify.sh` must pass (`push` skill).
-6. **Open a PR and review it** with the `code-reviewer` agent; post the review as a PR comment. Fix every high-severity issue, commit, pull, push, and review again (`pr` skill).
+6. **Open a PR and review it.** CI (`ruff`, `pytest`, `guard`; §16.1) runs on the PR. Review with the `code-reviewer` agent and post the review as a PR comment. Fix every high-severity issue and every failing check, commit, pull, push, and review again (`pr` skill).
 7. **Merge** once the latest review has no high-severity issue, without waiting to be asked: pull `main` once more, confirm `gh pr checks <n>` all pass and `mergeStateStatus` is `CLEAN` (re-query on `UNKNOWN`), `gh pr merge <n> --merge`, then `git switch main && git pull origin main`.
 
 A request to open a PR covers the re-pushes in steps 6–7.
@@ -62,6 +63,7 @@ Never `--force` push, never `--no-verify`, never merge with failing checks, an o
 ## Commands
 
 ```bash
+uv sync                         # install Python 3.12 + dev tools from uv.lock
 uv run pytest -q
 uv run ruff check . && uv run ruff format --check .
 bash scripts/verify.sh          # pre-push checks (§15.4)

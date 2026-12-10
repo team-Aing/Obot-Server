@@ -48,7 +48,10 @@ check_lint() {
 }
 
 check_tests() {
+    # exit 5 = no tests collected yet (empty project); anything else non-zero fails
     uv run pytest -q
+    local rc=$?
+    [ "$rc" -eq 0 ] || [ "$rc" -eq 5 ]
 }
 
 check_forbidden_files() {
