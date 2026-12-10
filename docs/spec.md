@@ -181,9 +181,9 @@ PR/bot/RAG statuses are kept in sync with GitHub through GitHub App webhooks (`p
 - Slug charset: `^[a-z0-9]+(-[a-z0-9]+)*$`. Normalize: strip extension, **romanize Korean** (same rule as branches, e.g. `상품목록.csv` → `sangpummongnok`), lowercase, non-alnum → `-`, collapse/trim hyphens. If still empty, fall back to `doc-{n}`.
 - Romanization of Korean for branch names: Revised Romanization of Korean.
 - **Slug source (confirmed):** document slug comes from the filename, not the document name. (The "add document" dialog copy should be updated to say the filename is used in the API URL.)
-- **Slug uniqueness — per target repo.** All chat routes in one user service share one namespace, so two documents (even from different RAGs, or different OBot users) that PR into the same repo cannot both be `products`.
+- **Slug uniqueness — per target repo.** All chat routes in one user service share one namespace, so two documents (even one from OBot and one already in the repo) in the same repo cannot both be `products`.
   - Within one RAG: on upload, a duplicate slug gets `-2`, `-3`, … automatically.
-  - Across RAGs targeting the same repo: checked at `PUT /rags/{id}/target` and again at PR creation, against (a) every OBot RAG targeting that repo and (b) existing `obot_rag/data/*` and `obot_rag/bots/*` in the base branch.
+  - Against the repo: checked at `PUT /rags/{id}/target` and again at PR creation, against existing `obot_rag/data/*` and `obot_rag/bots/*` in the base branch, excluding this RAG's own documents and bots. (Only one RAG can target a repo, F-06, so no other OBot RAG shares the namespace.)
   - While a RAG has never been merged, conflicting slugs are auto-renamed (`products` → `products-2`) and the response lists the renames. After the first merge, slugs never change; a conflict on a later change PR returns `409 SLUG_CONFLICT` with a suggested slug for the **new** document.
   - Bot slugs follow the same rule (user-editable, so conflicts return 409 with a suggestion instead of auto-renaming).
 
@@ -235,6 +235,7 @@ Static content served by the web client. Server: no work beyond auth endpoints.
 - `PUT /rags/{id}/target` saves `repo`, `base_branch`, `head_branch` (default `obot/{romanized-name}`), `auto_router`.
   - If `fastapi_app` is `null`, force `auto_router=false` (PR contains only `obot_rag/` + dependencies; user adds the 2 lines manually).
   - No write permission → 403.
+  - **One RAG per repo:** if any other OBot RAG (from any user) already targets this repo → `409 CONFLICT` (checked after the 403 write-permission check). If it is the user's own RAG, they add documents to it instead; a second OBot user in the same repo is not supported in MVP. The generated code reads a single `OBOT_EMBED_KEY` / `EMBED_*` set, so two RAGs in one repo cannot both work (§9.3). The error does not reveal the other RAG's owner or name. When a RAG holds a repo and how the hold is released are open (§12.0.1).
   - **Public repo warning:** the PR commits the user's normalized records (`records.jsonl`, `chunks.jsonl`) into the repo. If the target repo is public, the response includes `"public_repo": true` and the client must show "your documents will be public". PR creation then requires `"confirm_public": true` in the body (else 400).
 
 ### F-07 RAG wizard ④ — summary, env, PR ✅
@@ -291,7 +292,7 @@ See §9 for the exact file set and rules.
 - Auth: `Authorization: Bearer {OBOT_EMBED_KEY}`. Missing/invalid/revoked → 401. Over limit → 429.
 - Usage (requests, tokens) aggregated per key per day.
 - **Model ids are versioned and frozen.** `obot-embed-v1` = Qwen3-Embedding-4B, 1024 dims, L2-normalized. The vectors behind an id must never change, because indexes committed in users' repos were built with it. A new model gets a new id. Old ids keep being served until no merged RAG uses them; moving a RAG to a new model happens through a change PR that re-embeds everything.
-- Rate limits per key (requests/min, tokens/day): values **TBD**, configured via server env.
+- Rate limits per key (requests/min, tokens/day), configured via server env. Values are set after testing, before release (§12.0); until then no limit is enforced.
 
 ### F-16 Admin dashboard ✅
 - `GET /admin/stats?period=7d|30d|all`: users, rags, documents, bots, pull_requests, embedding_tokens.
@@ -327,7 +328,7 @@ See §9 for the exact file set and rules.
 | 401 | `UNAUTHORIZED` | No/invalid session or embed key |
 | 403 | `FORBIDDEN` | Not admin, no repo write permission |
 | 404 | `NOT_FOUND` | Missing or not owned |
-| 409 | `CONFLICT` / `BRANCH_EXISTS` / `SLUG_CONFLICT` | PR in progress, duplicate name, branch exists, slug taken in target repo, non-draft cancel |
+| 409 | `CONFLICT` / `BRANCH_EXISTS` / `SLUG_CONFLICT` | PR in progress, duplicate name, branch exists, slug taken in target repo, repo already targeted by another RAG, non-draft cancel |
 | 413 | `FILE_TOO_LARGE` | Upload over limit |
 | 422 | `INVALID_FILE` | Unsupported/unparseable file |
 | 429 | `RATE_LIMITED` | Rate/usage limit |
@@ -461,7 +462,7 @@ Both login endpoints accept an optional `next` query param (a relative path only
 ```json
 {"repo":"acme/shop-api","base_branch":"main","head_branch":"obot/sangpum-annae","auto_router":true}
 ```
-`200` echoes the request (with `auto_router` forced to `false` if no FastAPI app), plus `"slug_renames": [{"doc_id":"doc_1","from":"products","to":"products-2"}]` when slugs were auto-renamed (§5.3). 403 if no write permission.
+`200` echoes the request (with `auto_router` forced to `false` if no FastAPI app), plus `"slug_renames": [{"doc_id":"doc_1","from":"products","to":"products-2"}]` when slugs were auto-renamed (§5.3). 403 if no write permission. 409 `CONFLICT` if another RAG already targets the repo (F-06).
 
 **`GET /rags/{rag_id}/summary`**
 ```json
@@ -800,7 +801,7 @@ The generated code picks the answer LLM by which key is set.
 - Ownership checks on every resource (404 for non-owned).
 - Uploaded files: enforce size limit before full read; parse with safe parsers only; never execute content.
 - OAuth `state` verification; session cookies HttpOnly + Secure + SameSite.
-- Rate-limit the embedding API per key (429).
+- Rate-limit the embedding and OBot LLM APIs per key (429). Values are set before release; not enforced until then (§12.0).
 - GitHub user tokens: encrypted at rest, used only for listing installations/repos.
 - Webhooks: signature verified, deliveries de-duplicated.
 - Public target repos require explicit confirmation before committing user data (F-06).
@@ -819,7 +820,7 @@ The generated code picks the answer LLM by which key is set.
 
 ## 12. Decisions & Open Questions
 
-### 12.0 Decided (2026-12-10)
+### 12.0 Decided (2026-12-10, 2026-12-11)
 
 | Topic | Decision |
 |---|---|
@@ -831,6 +832,8 @@ The generated code picks the answer LLM by which key is set.
 | DataGSM login | In MVP. Second sign-in method; GitHub link required only for repo/PR steps; login-while-signed-in links identities; no auto-merge (§4.2) |
 | Document slug | From filename |
 | Slug collisions | Unique per target repo; auto-rename before first merge, 409 after (§5.3) |
+| Rate / usage limits | Embedding and OBot LLM limits per key (requests/min, tokens/day, free tier) are set after testing, before release (decided 2026-12-11). Build the env-configured mechanism; no limit is enforced until values are set |
+| RAGs per repo | One RAG per target repo (option A, decided 2026-12-11). `PUT /rags/{id}/target` returns 409 if another RAG targets it; add documents to that RAG instead (F-06) |
 | GitHub App permissions | Minimum for PRs: `contents: write`, `pull_requests: write`, `metadata: read` |
 | User embedding | Any OpenAI-compatible endpoint, user's responsibility; OBot keeps no provider list |
 | User-mode embedding timing | At user service startup, cached locally |
@@ -841,13 +844,10 @@ The generated code picks the answer LLM by which key is set.
 
 ### 12.0.1 Still open (ask before implementing)
 
-0. **Several RAGs in one repo?** ⚠️ MVP-blocking. Per-RAG keys + a single `OBOT_EMBED_KEY` env var cannot coexist when two `obot`-mode RAGs target the same repo. The same goes for two `user`-mode RAGs with different `EMBED_*` settings.
-   - Option A (recommended for MVP): **one RAG per repo.** `PUT /target` returns 409 if another RAG already targets that repo; users add more documents to the existing RAG instead.
-   - Option B: per-RAG env var names (`OBOT_EMBED_KEY_{RAG}`) recorded in each document's `manifest.json`.
-1. **OBot LLM key:** same value as `OBOT_EMBED_KEY` or a separately issued key? Free tier / usage limits? (The model and API shape are decided.)
+1. **OBot LLM key:** same value as `OBOT_EMBED_KEY` or a separately issued key? (The model and API shape are decided; limits are set before release, §12.0.)
 2. **DataGSM API details:** OAuth endpoint URLs, scopes, and which profile fields to map to `name` / `avatar_url`. Check DataGSM's docs.
 3. **PR branch default:** settings `pr_branch` (`obot/setup`) vs wizard default `obot/{romanized-name}`. Use the setting as a prefix? (Settings are not MVP; use the wizard default for now.)
-4. **Embedding / LLM API rate limits:** requests/min and tokens/day per key.
+4. **Repo hold for one-RAG-per-repo (F-06):** when does a RAG hold a repo (saved target in any status, or only once a PR exists?), and what releases it (target change, draft delete, account deletion, merged RAG removal)? How is uniqueness enforced atomically (normalized `target_repo` column or GitHub repo id with a unique key; repo names are case-insensitive and can be renamed)? Ask before implementing `PUT /rags/{id}/target` (#13).
 
 ### 12.1 README inconsistencies (fixed 2026-12-10)
 
