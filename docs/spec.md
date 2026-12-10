@@ -966,9 +966,9 @@ git pull --no-rebase origin main
 - On conflict: resolve each file by keeping both sides' intent (read the other task's change, do not just pick "ours"), run tests and lint, then `git commit` the merge with the default message.
 - If the conflict is in the other task's modules (§14) and the right resolution is unclear, stop and ask.
 
-### 15.4 Push: only when asked, always verify first
 
-Push when the user asks to push or to open a PR. After §15.3, run `bash scripts/verify.sh` and push only if every step passes:
+
+Push when the user asks to push or to open a PR. A request to open a PR also covers the re-pushes during §15.5–15.6 (review fixes, syncing with `main` before merge). After §15.3, run `bash scripts/verify.sh` and push only if every step passes:
 
 1. Branch is not `main`.
 2. No uncommitted changes.
@@ -1014,7 +1014,7 @@ Task 1 / Task 2 — <topic> (spec §14)
 Once the latest review has no high-severity issue, merge without waiting to be asked:
 
 1. Run §15.3 once more. If it brought in new commits, run `scripts/verify.sh` and push; if the new commits touch the same files as the PR, re-run the review.
-2. Check `gh pr view <number> --json mergeable,mergeStateStatus` — must be `MERGEABLE` and not `DIRTY`/`BLOCKED`. If not, go back to step 1 or report why.
+2. Check: `gh pr checks <number>` shows every check passing (a repo with no checks yet reports none, which is fine), and `gh pr view <number> --json isDraft,mergeStateStatus` shows `isDraft: false` and `mergeStateStatus` `CLEAN` (or `HAS_HOOKS`). `UNKNOWN` means GitHub is still computing: wait a few seconds and query again. `BEHIND`/`DIRTY` → back to step 1; `UNSTABLE`/`BLOCKED` → fix the failing check or report why.
 3. `gh pr merge <number> --merge`. Keep the branch.
 4. `git switch main && git pull origin main`.
 
