@@ -4,7 +4,7 @@ import re
 
 from app.romanize import slugify
 
-SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+SLUG_RE = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")  # use .fullmatch
 SLUG_MAX = 100  # documents.slug / bots.slug column length
 __all__ = ["SLUG_MAX", "SLUG_RE", "next_free", "slugify", "truncate"]
 

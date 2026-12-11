@@ -126,7 +126,7 @@ class TargetReq(BaseModel):
     @field_validator("repo")
     @classmethod
     def _repo(cls, v: str) -> str:
-        if not REPO_RE.match(v) or v.split("/")[1] in (".", ".."):
+        if not REPO_RE.fullmatch(v) or v.split("/")[1] in (".", ".."):
             raise ValueError("owner/name 형식이어야 해요")
         return v
 
@@ -216,11 +216,15 @@ async def save_target(
     rag = await get_owned_rag(db, rag_id, user)
     if user.github_id is None:  # F-02 AC6: repo steps need a linked GitHub identity
         raise ApiError(403, "FORBIDDEN", "GitHub 계정을 먼저 연결해 주세요")
+    if rag.status != "draft":  # cheap pre-check; re-checked under the lock below
+        raise ApiError(400, "VALIDATION_ERROR", "초안 상태에서만 대상 레포를 바꿀 수 있어요")
     head = req.head_branch or _default_head_branch(rag.name, rag.rag_id)
     if head == req.base_branch:
         raise ApiError(400, "VALIDATION_ERROR", "head 브랜치는 base 브랜치와 달라야 해요")
-    # GitHub reads happen with no row lock and no pooled connection held (they can be slow)
-    await db.rollback()
+    # GitHub reads happen with no row lock and no pooled connection held (they can be slow).
+    # Commit, not rollback: this read-only transaction ends either way, but a rollback would expire
+    # `user` / `rag`, and a port that reads the user later would fail (MissingGreenlet).
+    await db.commit()
 
     repo = await gh.get_repo(req.repo)
     if repo is None or not repo.can_push:  # 403 before 409: don't reveal other users' repos

@@ -9,8 +9,10 @@ from functools import lru_cache
 
 from cryptography.fernet import Fernet
 from sqlalchemy import select
+from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.errors import ApiError
 from app.models import ApiKey, Rag, new_id, utcnow
 
 KEY_PREFIX = "obk_live_"
@@ -59,7 +61,10 @@ async def lock_rag(db: AsyncSession, rag: Rag) -> None:
     """Take the RAG row lock. Every key change on an existing RAG runs under it, so the plain key
     reads below (READ COMMITTED, app.db) see the latest committed state. The DB also enforces one
     active key per RAG (uq_api_keys_active_rag_id): a missed lock fails loudly, not silently."""
-    await db.refresh(rag, with_for_update=True)
+    try:
+        await db.refresh(rag, with_for_update=True)
+    except InvalidRequestError:  # the RAG was deleted since the caller loaded it
+        raise ApiError(404, "NOT_FOUND", "RAG를 찾을 수 없어요") from None
 
 
 async def active_key(db: AsyncSession, rag_id: str) -> ApiKey | None:

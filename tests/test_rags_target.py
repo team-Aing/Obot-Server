@@ -173,6 +173,7 @@ async def test_concurrent_claim_caught_by_unique_constraint(db, sessionmaker, us
         ({"base_branch": "nope"}, 400),  # base branch missing
         ({"repo": "not a repo"}, 400),
         ({"repo": "acme/.."}, 400),
+        ({"repo": "acme/shop-api\n"}, 400),
         ({"repo": "acme/."}, 400),
         ({"base_branch": "../etc"}, 400),
         ({"base_branch": "a..b"}, 400),
@@ -321,3 +322,40 @@ async def test_bot_clash_rolls_back_document_renames(db, user_client, gh):
     assert (await _put(user_client.client, rag.rag_id)).status_code == 409
     db.expire_all()
     assert set((await db.execute(select(Document.slug))).scalars()) == {"products"}
+
+
+async def test_port_may_read_the_user_during_github_calls(app, db, user_client, gh):
+    """A real port reads user fields inside its methods; that must work after the endpoint ends
+    its read transaction (regression: rollback expired the user → MissingGreenlet → 500)."""
+    from fastapi import Depends
+
+    from app.auth import current_user
+
+    class UserReadingPort(FakeGitHub):
+        user: User | None = None
+
+        async def get_repo(self, full_name):
+            assert self.user.github_id is not None  # attribute access after the commit
+            return await super().get_repo(full_name)
+
+    port = UserReadingPort(**gh.__dict__)
+
+    async def build(user: User = Depends(current_user)):
+        port.user = user
+        return port
+
+    app.dependency_overrides[get_github] = build
+    rag = await _rag(db, user_client.user)
+    assert (await _put(user_client.client, rag.rag_id)).status_code == 200
+
+
+async def test_rag_deleted_during_github_calls_is_404(db, sessionmaker, user_client, gh):
+    rag = await _rag(db, user_client.user)
+
+    async def delete_it():
+        async with sessionmaker() as s:
+            await s.delete(await s.get(Rag, rag.rag_id))
+            await s.commit()
+
+    gh.on_fastapi_lookup = delete_it
+    assert (await _put(user_client.client, rag.rag_id)).status_code == 404

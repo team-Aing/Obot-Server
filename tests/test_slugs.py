@@ -29,7 +29,7 @@ from app.slugs import SLUG_RE, next_free, slugify
 )
 def test_slugify(text, slug):
     assert slugify(text) == slug
-    assert slug == "" or SLUG_RE.match(slug)
+    assert slug == "" or SLUG_RE.fullmatch(slug)
 
 
 def test_next_free():
@@ -47,10 +47,10 @@ def test_nfd_input_romanizes_like_nfc():
 def test_next_free_stays_within_column_length():
     base = "a" * 100
     out = next_free(base, {base})
-    assert len(out) <= 100 and out.endswith("-2") and SLUG_RE.match(out)
+    assert len(out) <= 100 and out.endswith("-2") and SLUG_RE.fullmatch(out)
     hyphenated = "-".join(["word"] * 25)[:100].rstrip("-")
     out = next_free(hyphenated, {hyphenated})
-    assert len(out) <= 100 and SLUG_RE.match(out)
+    assert len(out) <= 100 and SLUG_RE.fullmatch(out)
 
 
 def test_truncate_cuts_at_hyphen():
