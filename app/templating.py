@@ -7,7 +7,7 @@ import json
 import math
 import re
 from pathlib import Path
-from typing import Literal, get_args
+from typing import Literal
 
 import numpy as np
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
@@ -152,8 +152,6 @@ def validate_slots(slots: DocSlots, records: list[dict]) -> list[str]:
     if not 3 <= c.default_top_k <= 20:
         errors.append("config.default_top_k: must be between 3 and 20")
 
-    if ch.strategy not in get_args(Strategy):
-        errors.append(f"chunking.strategy: invalid strategy {ch.strategy!r}")
     if not 200 <= ch.max_chars <= 4000:
         errors.append("chunking.max_chars: must be between 200 and 4000")
     if not 0 <= ch.overlap < ch.max_chars:

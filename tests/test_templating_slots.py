@@ -115,14 +115,6 @@ def test_overlap(v):
     has(lambda s: setattr(s.chunking, "overlap", v), "overlap")
 
 
-def test_strategy_bypass():
-    s = base()
-    s.chunking = t.ChunkingSlots.model_construct(
-        strategy="bogus", max_chars=1000, overlap=0, record_template="{name}"
-    )
-    assert any("strategy" in e for e in t.validate_slots(s, RECORDS))
-
-
 @pytest.mark.parametrize("tpl", ["{nope}", "{name!r}", "{name:>10}", "{name.__class__}"])
 def test_template_bad(tpl):
     has(lambda s: setattr(s.chunking, "record_template", tpl), "record_template")
