@@ -42,6 +42,9 @@ class GitHubPort(Protocol):
     async def find_fastapi_app(self, full_name: str, ref: str) -> str | None:
         """Path of the file that instantiates FastAPI() (F-06), or None."""
 
+    async def list_branches(self, full_name: str) -> list[str]:
+        """Branch names for `full_name` (F-06)."""
+
     async def list_dir(self, full_name: str, ref: str, path: str) -> list[str]:
         """Entry names directly under `path` at `ref`; [] if the path does not exist."""
 
@@ -112,6 +115,10 @@ class _RealGitHubPort:
             if content and "FastAPI()" in content:
                 return item["path"]
         return None
+
+    async def list_branches(self, full_name: str) -> list[str]:
+        token = await self._installation_token()
+        return await self._app.list_branches(full_name, token)
 
     async def list_dir(self, full_name: str, ref: str, path: str) -> list[str]:
         token = await self._installation_token()

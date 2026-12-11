@@ -10,6 +10,7 @@ class _FakeApp:
     def __init__(self):
         self.repos: dict = {}  # full_name → {id, full_name, private, permissions}
         self.branches: dict = {}  # full_name → set[str]
+        self.branch_list: dict = {}  # full_name → list[str]
         self.trees: dict = {}  # full_name → list[{path, type}]
         self.files: dict = {}  # (full_name, path) → str content
         self.dirs: dict = {}  # (full_name, path) → list[{name}]
@@ -28,6 +29,9 @@ class _FakeApp:
 
     async def get_file_content(self, full_name: str, path: str, ref: str, token: str) -> str | None:
         return self.files.get((full_name, path))
+
+    async def list_branches(self, full_name: str, token: str) -> list[str]:
+        return self.branch_list.get(full_name, [])
 
     async def get_contents(self, full_name: str, path: str, ref: str, token: str) -> list[dict]:
         return self.dirs.get((full_name, path), [])
@@ -168,6 +172,14 @@ async def test_find_fastapi_app_skips_tree_entries():
 
 
 # ── list_dir ───────────────────────────────────────────────────────────────────
+
+
+async def test_list_branches_returns_names():
+    fake = _FakeApp()
+    fake.branch_list["acme/shop"] = ["main", "develop", "feature/x"]
+    port = _make_port(fake)
+    result = await port.list_branches("acme/shop")
+    assert result == ["main", "develop", "feature/x"]
 
 
 async def test_list_dir_returns_names():

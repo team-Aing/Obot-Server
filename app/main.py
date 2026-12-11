@@ -14,6 +14,7 @@ from app.db import get_session
 from app.errors import ErrorRes, error_response, install_error_handlers
 from app.routers import admin, rags
 from app.routers.auth import router as auth_router
+from app.routers.github import router as github_router
 from app.routers.users import router as users_router
 
 
@@ -30,6 +31,7 @@ def create_app() -> FastAPI:
     install_error_handlers(app)
     app.include_router(auth_router)
     app.include_router(users_router)
+    app.include_router(github_router)
     app.include_router(admin.router)
     app.include_router(rags.router)
 
