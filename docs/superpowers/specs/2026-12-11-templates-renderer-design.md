@@ -112,7 +112,7 @@ Rules (§8.2, plus my calls marked *):
   `select … from` case-insensitively)*.
 
 `default_slots(records, filename) -> DocSlots` (`config_source: "default"`): `strategy:
-record`, `max_chars: 1000`, `overlap: 0`*, all string fields → `text_fields`, ≥ 95 %
+record` (or `record_split` when a record exceeds `max_chars`), `max_chars: 1000`, `overlap: 0`*, all string fields → `text_fields`, ≥ 95 %
 numeric → `numeric_fields`, `id_field` = first unique non-null field named `id` or ending
 in `_id`/`id` (case-insensitive), else null*; `record_template` = `"{f}: {{f}}"` lines over
 `text_fields`+`numeric_fields`; `default_top_k: 5`; `query_task: "Given a question,

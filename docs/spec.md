@@ -688,7 +688,7 @@ Chunking is always **record-based**: one record is the smallest unit, and `recor
 
 - **Input:** the parsed schema (field names, inferred types, null rate, distinct-count estimates), up to 20 sampled records (long values truncated), the document name, the filename, and the template's slot schema. **Never the full file.**
 - **Output:** a structured JSON response (tool use / JSON schema) parsed into Pydantic models.
-- **On validation failure:** retry up to 2 times with the validation errors included in the prompt. If it still fails, use the deterministic default (`strategy: record`, all string fields as `text_fields`, numeric columns as `numeric_fields`). Record `config_source: "default"` in `config.json` and surface it in the PR description.
+- **On validation failure:** retry up to 2 times with the validation errors included in the prompt. If it still fails, use the deterministic default (`strategy: record` (or `record_split` when a record exceeds `max_chars`), all string fields as `text_fields`, numeric columns as `numeric_fields`). Record `config_source: "default"` in `config.json` and surface it in the PR description.
 - **Cache:** fill results are keyed by `(document content hash, template VERSION)` and reused on retries and unchanged documents.
 - **Failure:** an Anthropic API error after retries ends the PR with `502 LLM_ERROR`. Parsed records are kept for the retry.
 - **Untrusted input:** sampled record values are user data. Pass them as clearly delimited data, never as instructions, and rely on the slot validation above to reject anything outside the schema.
@@ -843,7 +843,7 @@ The generated code picks the answer LLM by which key is set.
 | Index format | JSONL + sharded float16 `.npy` + manifest (§9.1) |
 | OBot embedding model | Qwen3-Embedding-4B → `obot-embed-v1` (1024 dims) |
 | OBot LLM model | gemma-4-26b-a4b-it, OpenAI-compatible `/llm/v1/chat/completions` |
-| Template runtime | Index loads when `obot_rag.router` is imported (`obot` mode manifest/checksum mismatch = boot error); `user` mode embeds in a background thread and chat returns 503 "obot index is warming up" until ready; bot aggregate = one in-memory SQLite table per document; manifest `content_hash` = SHA-256 of `chunks.jsonl`; chat `message` and each history `content` ≤ 1000 chars |
+| Template runtime | Index loads when `obot_rag.router` is imported (`obot` mode manifest/checksum mismatch = boot error); `user` mode embeds in a background thread and chat returns 503 "obot index is warming up" until ready; bot aggregate = one in-memory SQLite table per document; manifest `content_hash` = SHA-256 of `chunks.jsonl`; chat `message` and each history `content` ≤ 1000 chars; generated Text-to-SQL uses a SQL function allowlist + nesting cap |
 | Work split | Task 1 = Lee Geonwoo, Task 2 = Shin Mingi (§14) |
 
 ### 12.0.1 Still open (ask before implementing)
