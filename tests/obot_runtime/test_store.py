@@ -55,7 +55,7 @@ def test_obot_open_index_ok(tmp_path):
     assert len(doc.manifest["shards"]) == 3
     idx = m.store.open_index(doc)
     assert idx.ready.is_set() and idx.error is None
-    assert idx.matrix.dtype == np.float32 and idx.matrix.shape == (150, 8)
+    assert idx.matrix.dtype == np.float16 and idx.matrix.shape == (150, 8)
 
 
 def test_obot_checksum_mismatch_raises(tmp_path):
@@ -180,7 +180,7 @@ def test_user_mode_builds_cache_then_reuses(tmp_path, monkeypatch):
     assert idx.ready.wait(5) and idx.error is None
     cache = tmp_path / "cache/people" / f"{doc.manifest['content_hash']}-my_model_1.f16.npy"
     assert cache.exists() and np.load(cache).shape[0] == 150
-    assert idx.matrix.shape[0] == 150 and idx.matrix.dtype == np.float32
+    assert idx.matrix.shape[0] == 150 and idx.matrix.dtype == np.float16
     assert [len(b["input"]) for _, b in calls] == [64, 64, 22]
     assert "input" in calls[0][1] and calls[0][1]["model"] == "my/model:1"
 

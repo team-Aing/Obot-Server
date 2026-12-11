@@ -52,8 +52,8 @@ def _open_obot(doc: Doc) -> np.ndarray:
             f"{doc.slug}/manifest.json: {rows} embedding rows, chunk_count {m['chunk_count']}"
         )
     if not parts:
-        return np.zeros((0, 0), dtype=np.float32)
-    return np.vstack(parts).astype(np.float32)
+        return np.zeros((0, 0), dtype=np.float16)
+    return np.vstack(parts).astype(np.float16)
 
 
 def _cache_path(doc: Doc) -> Path:
@@ -72,7 +72,7 @@ def _read_cache(path: Path, doc: Doc) -> np.ndarray | None:
         return None
     if arr.ndim != 2 or arr.shape[0] != doc.manifest["chunk_count"]:
         return None
-    return arr.astype(np.float32)
+    return arr.astype(np.float16)
 
 
 def _build(index: Index, doc: Doc) -> None:
@@ -93,7 +93,7 @@ def _build(index: Index, doc: Doc) -> None:
         finally:
             if os.path.exists(tmp):
                 os.remove(tmp)
-        index.matrix = arr.astype(np.float32)
+        index.matrix = arr
         index.error = None
         index.ready.set()
     except embed_client.EmbeddingError as e:

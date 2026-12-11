@@ -44,6 +44,44 @@ def test_bm25_korean_without_spaces(tmp_path):
     assert m.retriever.tokenize("Ab 이어폰") == ["ab", "이어폰", "이어", "어폰"]
 
 
+def _bm25_reference(tokenize, texts, query, k1=1.5, b=0.75):
+    docs = [tokenize(t) for t in texts]
+    avg = sum(map(len, docs)) / len(docs)
+    out = []
+    for d in docs:
+        s = 0.0
+        for tok in set(tokenize(query)):
+            df = sum(tok in x for x in docs)
+            f = d.count(tok)
+            if df == 0 or f == 0:
+                continue
+            idf = math.log(1 + (len(docs) - df + 0.5) / (df + 0.5))
+            s += idf * f * (k1 + 1) / (f + k1 * (1 - b + b * len(d) / avg))
+        out.append(s)
+    return np.array(out)
+
+
+def test_bm25_matches_reference(tmp_path):
+    m, _ = _mods(tmp_path, {"d": ("d.json", KO)})
+    rng = np.random.default_rng(7)
+    vocab = ["apple", "banana", "이어폰", "무선이어폰", "워치", "mouse", "rgb", "심박수"]
+    texts = [" ".join(rng.choice(vocab, size=rng.integers(0, 12))) for _ in range(40)]
+    bm = m.retriever.BM25(texts)
+    for query in ("apple 이어폰", "워치 rgb rgb", "missing", ""):
+        ref = _bm25_reference(m.retriever.tokenize, texts, query)
+        assert np.allclose(bm.scores(query), ref, rtol=1e-5, atol=1e-6)
+
+
+def test_cosine_blocks_match_full_product(tmp_path):
+    m, _ = _mods(tmp_path, {"d": ("d.json", KO)})
+    rng = np.random.default_rng(3)
+    mat = rng.normal(size=(50, 6)).astype(np.float16)
+    q = rng.normal(size=6).astype(np.float32)
+    out = m.retriever._cosine(mat, q, block=7)
+    assert out.dtype == np.float32
+    assert np.allclose(out, mat.astype(np.float32) @ q, rtol=1e-6)
+
+
 def test_rrf_fuses_and_reports_cosine(tmp_path, monkeypatch):
     monkeypatch.setenv("OBOT_EMBED_KEY", KEY)
     m, docs = _mods(tmp_path, {"d": ("d.json", KO)}, _qtransport([1.0, 0.0]))

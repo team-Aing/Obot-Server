@@ -28,23 +28,47 @@ def tokenize(text: str) -> list:
 class BM25:
     def __init__(self, texts: list, k1: float = 1.5, b: float = 0.75):
         self.k1, self.b = k1, b
-        self.tf = [Counter(tokenize(t)) for t in texts]
-        self.len = np.array([sum(c.values()) for c in self.tf], dtype=np.float32)
+        counts = [Counter(tokenize(t)) for t in texts]
+        self.len = np.array([sum(c.values()) for c in counts], dtype=np.float32)
         self.avg = float(self.len.mean()) if len(texts) else 0.0
-        df = Counter(tok for c in self.tf for tok in c)
+        self.postings = self._postings(counts)
         n = len(texts)
-        self.idf = {t: math.log(1 + (n - d + 0.5) / (d + 0.5)) for t, d in df.items()}
+        self.idf = {
+            t: math.log(1 + (n - len(ids) + 0.5) / (len(ids) + 0.5))
+            for t, (ids, _) in self.postings.items()
+        }
+
+    @staticmethod
+    def _postings(counts: list) -> dict:
+        """token -> (chunk ids int32, term frequencies float32)."""
+        lists = {}
+        for i, c in enumerate(counts):
+            for tok, f in c.items():
+                ids, tf = lists.setdefault(tok, ([], []))
+                ids.append(i)
+                tf.append(f)
+        return {
+            t: (np.array(ids, dtype=np.int32), np.array(tf, dtype=np.float32))
+            for t, (ids, tf) in lists.items()
+        }
 
     def scores(self, query: str) -> np.ndarray:
-        out = np.zeros(len(self.tf), dtype=np.float32)
+        out = np.zeros(len(self.len), dtype=np.float32)
         norm = 1 - self.b + self.b * self.len / (self.avg or 1.0)
         for tok in set(tokenize(query)):
-            idf = self.idf.get(tok)
-            if idf is None:
+            if tok not in self.postings:
                 continue
-            f = np.array([c.get(tok, 0) for c in self.tf], dtype=np.float32)
-            out += idf * f * (self.k1 + 1) / (f + self.k1 * norm)
+            ids, tf = self.postings[tok]
+            out[ids] += self.idf[tok] * tf * (self.k1 + 1) / (tf + self.k1 * norm[ids])
         return out
+
+
+def _cosine(matrix: np.ndarray, q: np.ndarray, block: int = 8192) -> np.ndarray:
+    """matrix is float16; upcast one block at a time to bound peak memory."""
+    sims = np.empty(matrix.shape[0], dtype=np.float32)
+    for i in range(0, matrix.shape[0], block):
+        sims[i : i + block] = matrix[i : i + block].astype(np.float32) @ q
+    return sims
 
 
 @dataclass
@@ -80,7 +104,7 @@ def search(docs: list, question: str, top_k: int) -> list:
                 f"{doc.slug}: index dim {matrix.shape[1]} != query dim {q.shape[0]}"
                 " (rebuild the cache or check EMBED_MODEL)"
             )
-        sims = matrix @ q
+        sims = _cosine(matrix, q)
         bm = bm25.scores(question)
         dense = np.argsort(-sims, kind="stable")[:limit]
         sparse = [i for i in np.argsort(-bm, kind="stable")[:limit] if bm[i] > 0]
