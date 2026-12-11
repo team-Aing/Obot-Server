@@ -676,7 +676,7 @@ templates/
 
 | Template | Slots (per document unless noted) | Validation |
 |---|---|---|
-| `config.json.j2` | `id_field`, `text_fields[]` (go into embedding text), `numeric_fields[]`, `filter_fields[]` (metadata, not embedded), `display_fields[]`, `doc_summary` (1–2 lines), `default_top_k` (3–20), `query_task` (one English sentence for the Qwen3 query instruction, e.g. "Given a customer question, retrieve product records that answer it") | Every field name must exist in the parsed schema; `numeric_fields` must be numeric in ≥95% of sampled records; `id_field` unique in the document (fallback: row index) |
+| `config.json.j2` | `id_field`, `text_fields[]` (go into embedding text), `numeric_fields[]`, `filter_fields[]` (metadata, not embedded), `display_fields[]`, `doc_summary` (1–2 lines), `default_top_k` (3–20), `query_task` (one English sentence for the Qwen3 query instruction, e.g. "Given a customer question, retrieve product records that answer it") | Every field name must exist in the parsed schema; `numeric_fields` must be numeric in ≥95% of sampled records; `id_field` unique in the document (fallback: row index); if records already have `_id` (e.g. a MongoDB export), `id_field` must be `_id` |
 | `chunking.json.j2` | `strategy` ∈ `record` \| `record_split` \| `field_group`, `max_chars`, `overlap`, `record_template` (e.g. `"상품명: {name}\n가격: {price}"`) | Strategy from the enum only; `record_template` may reference existing fields only; `200 ≤ max_chars ≤ 4000`; `0 ≤ overlap < max_chars` |
 | `prompt.md.j2` | `service_context`, `description`, `answer_rules[]`, `aggregate_hint` | Length limits; no key-like strings; no template syntax injected |
 | `routing.json.j2` | Per document: `search_examples[]` and `aggregate_examples[]` (3–8 example questions each, written for this data, e.g. "제일 비싼 상품은?" → aggregate) | Each list non-empty; questions only, no SQL |
@@ -688,7 +688,7 @@ Chunking is always **record-based**: one record is the smallest unit, and `recor
 
 - **Input:** the parsed schema (field names, inferred types, null rate, distinct-count estimates), up to 20 sampled records (long values truncated), the document name, the filename, and the template's slot schema. **Never the full file.**
 - **Output:** a structured JSON response (tool use / JSON schema) parsed into Pydantic models.
-- **On validation failure:** retry up to 2 times with the validation errors included in the prompt. If it still fails, use the deterministic default (`strategy: record`, all string fields as `text_fields`, numeric columns as `numeric_fields`). Record `config_source: "default"` in `config.json` and surface it in the PR description.
+- **On validation failure:** retry up to 2 times with the validation errors included in the prompt. If it still fails, use the deterministic default (`strategy: record` (or `record_split` when a record exceeds `max_chars`), all string fields as `text_fields`, numeric columns as `numeric_fields`). Record `config_source: "default"` in `config.json` and surface it in the PR description.
 - **Cache:** fill results are keyed by `(document content hash, template VERSION)` and reused on retries and unchanged documents.
 - **Failure:** an Anthropic API error after retries ends the PR with `502 LLM_ERROR`. Parsed records are kept for the retry.
 - **Untrusted input:** sampled record values are user data. Pass them as clearly delimited data, never as instructions, and rely on the slot validation above to reject anything outside the schema.
@@ -723,7 +723,7 @@ Rules:
 - **Hybrid search:** keyword (e.g. BM25) + semantic (embedding) combined.
 - **Routing:** `query_router.py` asks the answer LLM (JSON mode) whether a question is `search` or `aggregate`, using the few-shot examples from `routing.json`. If routing fails or is ambiguous, fall back to `search`.
 - **Aggregate questions** ("what's the most expensive item?") run over the **full** document data, not top-k chunks: at startup `records.jsonl` is loaded into an in-memory SQLite table (columns from `config.json`). The LLM writes one `SELECT`, which is executed with a read-only authorizer (SELECT only, no PRAGMA/ATTACH, row limit). The result rows become the answer context. If the SQL fails, fall back to search.
-- Answers include `sources` (document filename, record id, score).
+- Answers include `sources` (document filename, record id, score). For aggregate (SQL) answers `score` is `null`, and bot aggregate answers list no sources.
 
 ---
 
@@ -783,7 +783,7 @@ Auth on chat endpoints is decided by the user's service.
 | Var | Required | Notes |
 |---|:-:|---|
 | `OBOT_EMBED_KEY` | when `obot` mode | Per-RAG key `obk_live_...`, filled in by the summary step |
-| `OBOT_EMBED_BASE_URL` | optional | OBot embedding API base URL; the generated code defaults to OBot's production URL |
+| `OBOT_EMBED_BASE_URL` | optional | OBot embedding API base URL including `/embed/v1` (OpenAI-style base; `/embeddings` is appended); the generated code defaults to OBot's production URL |
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OBOT_LLM_KEY` | one of | Answer LLM. Claude/GPT keys are never sent to OBot. |
 | `OBOT_LLM_MODEL` | optional | Model name |
 | `EMBED_BASE_URL` | when `user` mode | Any OpenAI-compatible embeddings endpoint (e.g. `https://api.openai.com/v1`) |
@@ -843,6 +843,7 @@ The generated code picks the answer LLM by which key is set.
 | Index format | JSONL + sharded float16 `.npy` + manifest (§9.1) |
 | OBot embedding model | Qwen3-Embedding-4B → `obot-embed-v1` (1024 dims) |
 | OBot LLM model | gemma-4-26b-a4b-it, OpenAI-compatible `/llm/v1/chat/completions` |
+| Template runtime | Index loads when `obot_rag.router` is imported (`obot` mode manifest/checksum mismatch = boot error); `user` mode embeds in a background thread and chat returns 503 "obot index is warming up" until ready; bot aggregate = one in-memory SQLite table per document; manifest `content_hash` = SHA-256 of `chunks.jsonl`; chat `message` and each history `content` ≤ 1000 chars; generated Text-to-SQL uses a SQL function allowlist + nesting cap |
 | Work split | Task 1 = Lee Geonwoo, Task 2 = Shin Mingi (§14) |
 
 ### 12.0.1 Still open (ask before implementing)

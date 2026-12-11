@@ -9,6 +9,8 @@ dependencies = [
     "asyncmy>=0.3.0",
     "cryptography>=51.0.1",
     "fastapi>=0.167.0",
+    "jinja2>=3.1",
+    "numpy>=1.26",
     "sqlalchemy[asyncio]>=2.1.10",
 ]
 
@@ -45,3 +47,5 @@ testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+addopts = "-m 'not slow'"
+markers = ["slow: benchmarks; run with -m slow"]
