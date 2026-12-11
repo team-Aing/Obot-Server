@@ -19,7 +19,7 @@ from app.oauth_state import consume_state, create_state
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
-_NEXT_RE = re.compile(r"^/[^/].*")
+_NEXT_RE = re.compile(r"^/(?!/).*")
 
 
 async def get_github_http() -> AsyncIterator[httpx.AsyncClient]:
@@ -78,7 +78,7 @@ async def github_callback(
     gh = user_res.json()
     github_id: int = gh["id"]
     github_login_name: str = gh["login"]
-    enc_token = keys._fernet().encrypt(access_token.encode()).decode()
+    enc_token = keys.encrypt_value(access_token)
 
     if state_row.user_id:
         # Identity-link flow: add GitHub identity to an already-signed-in user
@@ -115,9 +115,9 @@ async def github_callback(
         user.github_login = github_login_name
         user.name = gh.get("name") or github_login_name
         user.avatar_url = gh.get("avatar_url")
-        user.is_new = False
+        # is_new not reset here — stays True until the client clears it via onboarding flow
 
-    if github_login_name in cfg.admin_github_logins:
+    if github_login_name.lower() in cfg.admin_github_logins:
         user.role = "admin"
 
     user.github_access_token_enc = enc_token
@@ -125,10 +125,12 @@ async def github_callback(
     await db.commit()
 
     response = RedirectResponse(
-        state_row.next_url or ("/welcome" if is_new else "/"),
+        state_row.next_url or ("/welcome" if user.is_new else "/"),
         status_code=302,
     )
-    response.set_cookie(cfg.session_cookie, session_token, httponly=True, samesite="lax")
+    response.set_cookie(
+        cfg.session_cookie, session_token, httponly=True, secure=True, samesite="lax"
+    )
     return response
 
 
@@ -141,4 +143,6 @@ async def logout(
 ) -> None:
     await db.delete(sess)
     await db.commit()
-    response.delete_cookie(get_settings().session_cookie)
+    response.delete_cookie(
+        get_settings().session_cookie, httponly=True, secure=True, samesite="lax"
+    )

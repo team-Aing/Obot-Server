@@ -99,12 +99,40 @@ async def test_login_invalid_next_is_400(gh_client):
     assert r.status_code == 400
 
 
+async def test_login_root_next_accepted(gh_client):
+    r = await gh_client.get("/auth/github/login?next=/", follow_redirects=False)
+    assert r.status_code == 302
+
+
 # ── Callback ───────────────────────────────────────────────────────────────────
 
 
 async def test_callback_invalid_state_is_400(gh_client):
     r = await gh_client.get("/auth/github/callback?code=abc&state=bogus", follow_redirects=False)
     assert r.status_code == 400
+
+
+async def test_callback_github_error_is_502(app, db: AsyncSession):
+    """GitHub returns no access_token (e.g. bad_verification_code) → 502."""
+
+    class _FailTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"error": "bad_verification_code"})
+
+    async def _fail_dep():
+        async with httpx.AsyncClient(transport=_FailTransport()) as client:
+            yield client
+
+    from app.routers.auth import get_github_http
+
+    app.dependency_overrides[get_github_http] = _fail_dep
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        raw = await create_state(db, "github")
+        await db.commit()
+        r = await c.get(f"/auth/github/callback?code=bad&state={raw}", follow_redirects=False)
+    assert r.status_code == 502
 
 
 async def test_callback_new_user_redirects_to_welcome(gh_client, db: AsyncSession):
