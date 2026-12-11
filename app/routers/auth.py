@@ -240,7 +240,9 @@ async def datagsm_callback(
     if user_res.status_code != 200:
         raise ApiError(502, "DATAGSM_ERROR", "DataGSM 사용자 정보를 가져오지 못했어요")
     info = user_res.json()
-    sub: str = info["sub"]
+    sub: str | None = info.get("sub")
+    if not sub:
+        raise ApiError(502, "DATAGSM_ERROR", "DataGSM 사용자 정보를 가져오지 못했어요")
     student = info.get("student") or {}
     teacher = info.get("teacher") or {}
     name = student.get("name") or teacher.get("name") or info.get("email", sub)
