@@ -102,7 +102,7 @@ def _chat(key: tuple, docs: list, system: str, req: ChatRequest) -> dict:
             answer = _aggregate(model, key, docs, system, req.message, history)
             if answer is not None:
                 return answer
-        top_k = req.top_k or max(int(d.config.get("default_top_k") or 5) for d in docs)
+        top_k = req.top_k or max(d.config["default_top_k"] for d in docs)
         trio = [(d, INDEXES[d.slug], BM25S[d.slug]) for d in docs]
         hits = search(trio, req.message, top_k)
         text = generator.answer(model, system, req.message, hits, DOCS, history)
