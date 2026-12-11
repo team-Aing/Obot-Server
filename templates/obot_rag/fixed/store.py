@@ -22,6 +22,7 @@ class Index:
     matrix: np.ndarray | None = None
     ready: threading.Event = field(default_factory=threading.Event)
     error: str | None = None
+    missing_config: bool = False  # error is an unset variable: no retry until restart
     thread: threading.Thread | None = None
     cache_path: Path | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -58,7 +59,7 @@ def _open_obot(doc: Doc) -> np.ndarray:
 def _cache_path(doc: Doc) -> Path:
     model = os.getenv("EMBED_MODEL")
     if not model:
-        raise embed_client.EmbeddingError("EMBED_MODEL not set")
+        raise embed_client.MissingEmbeddingConfig("EMBED_MODEL not set")
     safe = re.sub(r"[^A-Za-z0-9._-]", "_", model)
     base = Path(os.getenv("OBOT_CACHE_DIR", ".obot_cache"))
     return base / doc.slug / f"{doc.manifest['content_hash']}-{safe}.f16.npy"
@@ -97,14 +98,15 @@ def _build(index: Index, doc: Doc) -> None:
         index.ready.set()
     except embed_client.EmbeddingError as e:
         index.error = str(e)
+        index.missing_config = isinstance(e, embed_client.MissingEmbeddingConfig)
     except Exception as e:  # never surface str(e): it could carry paths or values
         index.error = f"index build failed: {type(e).__name__}"
 
 
 def ensure_building(index: Index, doc: Doc) -> None:
-    # An unset EMBED_MODEL (no cache_path) needs a restart with the variable set.
+    # An unset variable (no cache_path, or missing_config) needs a restart, not a retry.
     with index.lock:
-        if index.ready.is_set() or index.cache_path is None:
+        if index.ready.is_set() or index.cache_path is None or index.missing_config:
             return
         if index.thread is not None and index.thread.is_alive():
             return
@@ -122,8 +124,9 @@ def open_index(doc: Doc) -> Index:
         return index
     try:
         index.cache_path = _cache_path(doc)
-    except embed_client.EmbeddingError as e:
+    except embed_client.MissingEmbeddingConfig as e:
         index.error = str(e)
+        index.missing_config = True
         return index
     cached = _read_cache(index.cache_path, doc)
     if cached is not None:

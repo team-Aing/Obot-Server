@@ -56,8 +56,8 @@ def _require_ready(docs: list) -> None:
         index = INDEXES[doc.slug]
         if index.ready.is_set():
             continue
-        if index.cache_path is None:  # EMBED_MODEL unset: a restart is needed, not a retry
-            raise HTTPException(503, index.error or "obot index is not available")
+        if index.missing_config:  # an unset variable needs a restart, not a retry
+            raise HTTPException(503, index.error)
         with _retry_lock:  # log each build failure once, then restart the build
             if index.error:
                 log.warning("obot_rag: %s: embedding index build failed: %s", doc.slug, index.error)
@@ -85,9 +85,9 @@ def _chat(key: tuple, docs: list, system: str, req: ChatRequest) -> dict:
         text = generator.answer(model, system, req.message, hits, DOCS, history)
     except llm.LLMError:
         raise HTTPException(502, "answer LLM request failed") from None
-    except embed_client.EmbeddingError as e:
-        if str(e).endswith(" not set"):  # names the variable, never its value
-            raise HTTPException(503, str(e)) from None
+    except embed_client.MissingEmbeddingConfig as e:  # names the variable, never its value
+        raise HTTPException(503, str(e)) from None
+    except embed_client.EmbeddingError:
         raise HTTPException(502, "embedding request failed") from None
     except IndexLoadError as e:  # query dim differs from the index (messages are key-free)
         raise HTTPException(503, str(e)) from None

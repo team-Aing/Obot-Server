@@ -12,6 +12,10 @@ class EmbeddingError(Exception):
     pass
 
 
+class MissingEmbeddingConfig(EmbeddingError):
+    """A required variable is unset; retrying cannot help until the service restarts."""
+
+
 def make_client(timeout: float = 30.0) -> httpx.Client:
     return httpx.Client(timeout=timeout, transport=TRANSPORT)
 
@@ -34,11 +38,11 @@ def embed(texts: list, mode: str, config: dict, manifest: dict, query: bool = Fa
     base, key_name, model = _settings(mode, config, manifest)
     key = os.getenv(key_name)
     if not key:
-        raise EmbeddingError(f"{key_name} not set")
+        raise MissingEmbeddingConfig(f"{key_name} not set")
     if mode != "obot" and not base:
-        raise EmbeddingError("EMBED_BASE_URL not set")
+        raise MissingEmbeddingConfig("EMBED_BASE_URL not set")
     if not model:
-        raise EmbeddingError("EMBED_MODEL not set")
+        raise MissingEmbeddingConfig("EMBED_MODEL not set")
     if query and mode == "obot":
         task = config.get("query_task", "")
         texts = [f"Instruct: {task}\nQuery:{t}" for t in texts]

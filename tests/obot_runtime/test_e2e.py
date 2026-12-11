@@ -64,7 +64,10 @@ class Fake:
         if system.startswith("You classify"):
             text = json.dumps({"route": self.route})
         elif system.startswith("You write one SQLite"):
-            text = json.dumps({"sql": self.sql_replies.pop(0)})
+            reply = self.sql_replies.pop(0)
+            if isinstance(reply, int):  # an HTTP status for the SQL-writing call
+                return httpx.Response(reply, json={"error": KEY})
+            text = json.dumps({"sql": reply})
         else:
             self.answers.append(body)
             text = "ANSWER"
@@ -141,6 +144,24 @@ def test_bot_chat_two_docs(tmp_path, monkeypatch):
     assert r.status_code == 200, r.text
     assert fake.answers[0]["system"] == "BOT SYSTEM PROMPT"
     assert {s["document"] for s in r.json()["sources"]} == {"products.json", "stores.csv"}
+
+
+def test_bot_default_top_k_is_max_over_documents(tmp_path, monkeypatch):
+    _keys(monkeypatch)
+    client, router = _serve(tmp_path, Fake(), docs=TWO, bots=BOTS)
+    router.DOCS["products"].config["default_top_k"] = 1  # first doc: R2 must not pick it
+    router.DOCS["stores"].config["default_top_k"] = 2
+    r = _ask(client, "/obot/bots/helper/chat")
+    assert r.status_code == 200, r.text
+    assert len(r.json()["sources"]) == 2
+
+
+def test_sql_writer_llm_error_502(tmp_path, monkeypatch):
+    _keys(monkeypatch)
+    client, _ = _serve(tmp_path, Fake(route="aggregate", sql_replies=[500]))
+    r = _ask(client, "/obot/rag/products/chat")
+    assert r.status_code == 502 and r.json() == {"detail": "answer LLM request failed"}
+    assert KEY not in r.text
 
 
 def test_bot_with_missing_document_fails_at_import(tmp_path):
@@ -233,6 +254,21 @@ def test_user_mode_build_failure_logged_once_and_retried(tmp_path, monkeypatch, 
     assert len(logged) == 1 and "products" in logged[0] and KEY not in logged[0]
     assert index.ready.wait(5)
     assert _ask(client, "/obot/rag/products/chat").status_code == 200
+
+
+def test_user_mode_missing_embed_key_503_without_retry(tmp_path, monkeypatch, caplog):
+    _user_env(monkeypatch)
+    monkeypatch.delenv("EMBED_API_KEY")
+    client, router = _serve(tmp_path, Fake(), mode="user")
+    index = router.INDEXES["products"]
+    index.thread.join(5)
+    first = index.thread
+    with caplog.at_level(logging.WARNING, logger="obot_rag"):
+        for _ in range(3):
+            r = _ask(client, "/obot/rag/products/chat")
+            assert r.status_code == 503 and r.json() == {"detail": "EMBED_API_KEY not set"}
+    assert index.thread is first and not index.thread.is_alive()
+    assert not [rec for rec in caplog.records if rec.name == "obot_rag"]
 
 
 def test_llm_error_502_without_key(tmp_path, monkeypatch):
