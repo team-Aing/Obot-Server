@@ -1,11 +1,11 @@
-"""RAG wizard endpoints owned by Task 1 (spec F-04, F-06; §7.3 #6 #7 #13)."""
+"""RAG wizard and management endpoints (spec F-04, F-05, F-06, F-07, F-08, F-09, F-10; §7.3)."""
 
 import re
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Body, Depends
+from fastapi import APIRouter, Body, Depends, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,7 +14,8 @@ from app.auth import current_user, get_owned_rag, require_csrf
 from app.db import get_session
 from app.errors import ApiError, ErrorRes
 from app.github_port import GitHubPort, get_github
-from app.models import Bot, Document, Rag, User, new_id
+from app.models import Bot, Document, PullRequest, Rag, User, new_id
+from app.schemas import UtcDatetime
 from app.slugs import next_free, slugify, truncate
 
 router = APIRouter(
@@ -265,4 +266,336 @@ async def save_target(
         auto_router=auto_router,
         public_repo=not repo.private,
         slug_renames=renames,
+    )
+
+
+# ── RAG management (F-04, F-05, F-07, F-08, F-09; §7.3 #8 #9 #14 #17 #18) ──
+
+
+@router.delete(
+    "/rags/{rag_id}",
+    status_code=204,
+    summary="Delete a draft RAG",
+    responses={404: {"model": ErrorRes}, 409: {"model": ErrorRes}},
+)
+async def delete_rag(
+    rag_id: str,
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_session),
+) -> Response:
+    rag = await get_owned_rag(db, rag_id, user)
+    if rag.status != "draft":
+        raise ApiError(409, "CONFLICT", "초안 상태의 RAG만 삭제할 수 있어요")
+    await db.delete(rag)
+    await db.commit()
+    return Response(status_code=204)
+
+
+class RagPatchReq(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+
+class RagPatchRes(BaseModel):
+    rag_id: str
+    name: str
+    suggested_branch: str
+
+
+@router.patch(
+    "/rags/{rag_id}",
+    response_model=RagPatchRes,
+    summary="Rename a RAG",
+    responses={404: {"model": ErrorRes}, 409: {"model": ErrorRes}},
+)
+async def patch_rag(
+    rag_id: str,
+    req: RagPatchReq,
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_session),
+) -> RagPatchRes:
+    rag = await get_owned_rag(db, rag_id, user)
+    await keys.lock_rag(db, rag)
+    rag.name = req.name
+    slug = truncate(slugify(req.name), HEAD_SLUG_MAX) or rag_id.replace("_", "-")
+    suggested_branch = f"obot/{slug}"
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise ApiError(409, "CONFLICT", "이미 같은 이름의 RAG가 있어요") from None
+    return RagPatchRes(rag_id=rag.rag_id, name=rag.name, suggested_branch=suggested_branch)
+
+
+class RagListItem(BaseModel):
+    rag_id: str
+    name: str | None
+    document_count: int
+    embedding_mode: str
+    repo: str | None
+    status: str
+    pr_number: int | None
+    updated_at: UtcDatetime
+
+
+class RagListRes(BaseModel):
+    rag_count: int
+    document_count: int
+    rags: list[RagListItem]
+
+
+@router.get(
+    "/rags",
+    response_model=RagListRes,
+    summary="List all RAGs for the current user",
+)
+async def list_rags(
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_session),
+) -> RagListRes:
+    rags = list(
+        (
+            await db.execute(
+                select(Rag).where(Rag.user_id == user.user_id).order_by(Rag.created_at.desc())
+            )
+        ).scalars()
+    )
+    if not rags:
+        return RagListRes(rag_count=0, document_count=0, rags=[])
+
+    rag_ids = [r.rag_id for r in rags]
+
+    # document counts per RAG
+    doc_counts_q = (
+        await db.execute(
+            select(Document.rag_id, func.count(Document.doc_id).label("cnt"))
+            .where(Document.rag_id.in_(rag_ids))
+            .group_by(Document.rag_id)
+        )
+    ).all()
+    doc_counts: dict[str, int] = {row.rag_id: row.cnt for row in doc_counts_q}
+
+    # latest open/merged PR per RAG
+    pr_numbers_q = (
+        await db.execute(
+            select(PullRequest.rag_id, PullRequest.number)
+            .where(
+                PullRequest.rag_id.in_(rag_ids),
+                PullRequest.status.in_(["open", "merged"]),
+                PullRequest.number.isnot(None),
+            )
+            .order_by(PullRequest.created_at.desc())
+        )
+    ).all()
+    pr_numbers: dict[str, int] = {}
+    for row in pr_numbers_q:
+        if row.rag_id not in pr_numbers:
+            pr_numbers[row.rag_id] = row.number
+
+    total_docs = sum(doc_counts.values())
+    items = [
+        RagListItem(
+            rag_id=r.rag_id,
+            name=r.name,
+            document_count=doc_counts.get(r.rag_id, 0),
+            embedding_mode=r.embedding_mode,
+            repo=r.target.get("repo") if r.target else None,
+            status=r.status,
+            pr_number=pr_numbers.get(r.rag_id),
+            updated_at=r.updated_at,
+        )
+        for r in rags
+    ]
+    return RagListRes(rag_count=len(rags), document_count=total_docs, rags=items)
+
+
+class DocDetail(BaseModel):
+    doc_id: str
+    name: str
+    slug: str
+    filename: str
+    records: int
+    changed: bool
+    endpoint: str
+
+
+class PrSummary(BaseModel):
+    pr_id: str
+    status: str
+    number: int | None
+    url: str | None
+    branch: str
+
+
+class RagDetailRes(BaseModel):
+    rag_id: str
+    name: str | None
+    documents: list[DocDetail]
+    pending_changes: int
+    embedding_mode: str
+    target: dict[str, Any] | None
+    pull_requests: list[PrSummary]
+
+
+@router.get(
+    "/rags/{rag_id}",
+    response_model=RagDetailRes,
+    summary="Get full RAG detail",
+    responses={404: {"model": ErrorRes}},
+)
+async def get_rag(
+    rag_id: str,
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_session),
+) -> RagDetailRes:
+    rag = await get_owned_rag(db, rag_id, user)
+    docs = list(
+        (
+            await db.execute(
+                select(Document).where(Document.rag_id == rag_id).order_by(Document.created_at)
+            )
+        ).scalars()
+    )
+    pending = sum(1 for d in docs if d.changed)
+    prs = list(
+        (
+            await db.execute(
+                select(PullRequest)
+                .where(PullRequest.rag_id == rag_id)
+                .order_by(PullRequest.created_at.desc())
+            )
+        ).scalars()
+    )
+    return RagDetailRes(
+        rag_id=rag.rag_id,
+        name=rag.name,
+        documents=[
+            DocDetail(
+                doc_id=d.doc_id,
+                name=d.name,
+                slug=d.slug,
+                filename=d.filename,
+                records=d.records,
+                changed=d.changed,
+                endpoint=f"/obot/rag/{d.slug}/chat",
+            )
+            for d in docs
+        ],
+        pending_changes=pending,
+        embedding_mode=rag.embedding_mode,
+        target=rag.target,
+        pull_requests=[
+            PrSummary(pr_id=p.pr_id, status=p.status, number=p.number, url=p.url, branch=p.branch)
+            for p in prs
+        ],
+    )
+
+
+class SummaryDoc(BaseModel):
+    name: str
+    filename: str
+    records: int
+
+
+class SummaryRes(BaseModel):
+    name: str | None
+    documents: list[SummaryDoc]
+    embedding_mode: str
+    target: dict[str, Any] | None
+    env_text: str
+
+
+_TAIL = "\nANTHROPIC_API_KEY=\nOPENAI_API_KEY=\nOBOT_LLM_KEY="
+
+
+@router.get(
+    "/rags/{rag_id}/summary",
+    response_model=SummaryRes,
+    summary="Env-text summary for the user's .env file",
+    responses={404: {"model": ErrorRes}},
+)
+async def get_rag_summary(
+    rag_id: str,
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_session),
+) -> SummaryRes:
+    rag = await get_owned_rag(db, rag_id, user)
+    docs = list((await db.execute(select(Document).where(Document.rag_id == rag_id))).scalars())
+    if rag.embedding_mode == "obot":
+        active = await keys.active_key(db, rag_id)
+        key_val = keys.decrypt(active) if active else ""
+        env_text = f"{keys.ENV_NAME}={key_val}" + _TAIL
+    else:
+        model = rag.embedding_model or ""
+        env_text = f"EMBED_BASE_URL=\nEMBED_API_KEY=\nEMBED_MODEL={model}" + _TAIL
+    return SummaryRes(
+        name=rag.name,
+        documents=[SummaryDoc(name=d.name, filename=d.filename, records=d.records) for d in docs],
+        embedding_mode=rag.embedding_mode,
+        target=rag.target,
+        env_text=env_text,
+    )
+
+
+class DocRenameReq(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+
+
+class DocRenameRes(BaseModel):
+    doc_id: str
+    name: str
+    slug: str
+
+
+@router.patch(
+    "/rags/{rag_id}/documents/{doc_id}",
+    response_model=DocRenameRes,
+    summary="Rename a document display name (slug is immutable per §5.3)",
+    responses={404: {"model": ErrorRes}},
+)
+async def patch_document(
+    rag_id: str,
+    doc_id: str,
+    req: DocRenameReq,
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_session),
+) -> DocRenameRes:
+    rag = await get_owned_rag(db, rag_id, user)
+    doc = await db.get(Document, doc_id)
+    if doc is None or doc.rag_id != rag.rag_id:
+        raise ApiError(404, "NOT_FOUND", "문서를 찾을 수 없어요")
+    doc.name = req.name
+    await db.commit()
+    return DocRenameRes(doc_id=doc.doc_id, name=doc.name, slug=doc.slug)
+
+
+# ── API key read (F-10; §7.3 #22) ────────────────────────────────────────────
+
+
+class ApiKeyRes(BaseModel):
+    env_name: str
+    key: str
+    created_at: UtcDatetime
+
+
+@router.get(
+    "/rags/{rag_id}/api-key",
+    response_model=ApiKeyRes,
+    summary="Return the active OBot embed key (obot mode only)",
+    responses={404: {"model": ErrorRes}},
+)
+async def get_api_key(
+    rag_id: str,
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_session),
+) -> ApiKeyRes:
+    rag = await get_owned_rag(db, rag_id, user)
+    if rag.embedding_mode != "obot":
+        raise ApiError(404, "NOT_FOUND", "OBot 임베딩 모드에서만 API 키를 볼 수 있어요")
+    active = await keys.active_key(db, rag_id)
+    if active is None:
+        raise ApiError(404, "NOT_FOUND", "활성화된 API 키가 없어요")
+    return ApiKeyRes(
+        env_name=active.env_name,
+        key=keys.decrypt(active),
+        created_at=active.created_at,
     )
