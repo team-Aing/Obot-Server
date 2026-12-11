@@ -1,0 +1,211 @@
+"""Slot models, validation, and deterministic defaults for the generated-chatbot templates."""
+
+import importlib.util
+import math
+import re
+from pathlib import Path
+from typing import Literal, get_args
+
+from pydantic import BaseModel
+
+TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
+TEMPLATE_VERSION = (TEMPLATES_DIR / "VERSION").read_text().strip()
+REQUIRED_PACKAGES = ["numpy>=1.26", "httpx>=0.27"]
+
+_spec = importlib.util.spec_from_file_location(
+    "obot_rag_chunker", TEMPLATES_DIR / "obot_rag" / "fixed" / "chunker.py"
+)
+chunker = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(chunker)
+
+Strategy = Literal["record", "record_split", "field_group"]
+
+KEY_LIKE = re.compile(
+    r"sk-[A-Za-z0-9_\-]{8,}|obk_\w+|gh[pos]_\w+|github_pat_\w+|AKIA[0-9A-Z]{16}"
+    r"|(?=[A-Za-z0-9_\-]*[A-Za-z])(?=[A-Za-z0-9_\-]*\d)[A-Za-z0-9_\-]{32,}"
+)
+_JINJA = ("{{", "{%", "{#")
+_SQL = re.compile(r"\bselect\b.*\bfrom\b", re.I | re.S)
+_NUMERIC_RATIO = 0.95
+
+
+class ConfigSlots(BaseModel):
+    id_field: str | None
+    text_fields: list[str]
+    numeric_fields: list[str]
+    filter_fields: list[str]
+    display_fields: list[str]
+    doc_summary: str
+    default_top_k: int
+    query_task: str
+
+
+class ChunkingSlots(BaseModel):
+    strategy: Strategy
+    max_chars: int
+    overlap: int
+    record_template: str
+
+
+class PromptSlots(BaseModel):
+    service_context: str
+    description: str
+    answer_rules: list[str]
+    aggregate_hint: str
+
+
+class RoutingSlots(BaseModel):
+    search_examples: list[str]
+    aggregate_examples: list[str]
+
+
+class DocSlots(BaseModel):
+    config: ConfigSlots
+    chunking: ChunkingSlots
+    prompt: PromptSlots
+    routing: RoutingSlots
+    config_source: Literal["claude", "default"] = "claude"
+
+
+def record_fields(records: list[dict]) -> list[str]:
+    seen: dict[str, None] = {}
+    for r in records:
+        for k in r:
+            if k != "_id":
+                seen.setdefault(k, None)
+    return list(seen)
+
+
+def is_number(v) -> bool:
+    if isinstance(v, bool):
+        return False
+    if isinstance(v, (int, float)):
+        return math.isfinite(v)
+    if isinstance(v, str):
+        try:
+            return math.isfinite(float(v))
+        except ValueError:
+            return False
+    return False
+
+
+def _numeric_share(field: str, records: list[dict]) -> float:
+    values = [r[field] for r in records if r.get(field) is not None]
+    return sum(map(is_number, values)) / len(values) if values else 0.0
+
+
+def _check_prose(name: str, text: str, max_len: int, errors: list[str]) -> None:
+    if len(text) > max_len:
+        errors.append(f"{name}: longer than {max_len} chars")
+    if any(t in text for t in _JINJA):
+        errors.append(f"{name}: template syntax not allowed")
+    if KEY_LIKE.search(text):
+        errors.append(f"{name}: looks like a secret key")
+
+
+def validate_slots(slots: DocSlots, records: list[dict]) -> list[str]:
+    errors: list[str] = []
+    fields = set(record_fields(records))
+    c, ch, p, rt = slots.config, slots.chunking, slots.prompt, slots.routing
+
+    for name in ("text_fields", "numeric_fields", "filter_fields", "display_fields"):
+        for f in getattr(c, name):
+            if f not in fields:
+                errors.append(f"config.{name}: unknown field {f!r}")
+    for f in c.numeric_fields:
+        if f in fields and _numeric_share(f, records) < _NUMERIC_RATIO:
+            errors.append(f"config.numeric_fields: {f!r} is less than 95% numeric")
+
+    if c.id_field is not None:
+        if c.id_field not in fields:
+            errors.append(f"config.id_field: unknown field {c.id_field!r}")
+        else:
+            values = [r.get(c.id_field) for r in records]
+            if any(v is None for v in values):
+                errors.append(f"config.id_field: {c.id_field!r} has missing values")
+            elif len({str(v) for v in values}) != len(values):
+                errors.append(f"config.id_field: {c.id_field!r} has duplicate values")
+
+    if not 3 <= c.default_top_k <= 20:
+        errors.append("config.default_top_k: must be between 3 and 20")
+
+    if ch.strategy not in get_args(Strategy):
+        errors.append(f"chunking.strategy: invalid strategy {ch.strategy!r}")
+    if not 200 <= ch.max_chars <= 4000:
+        errors.append("chunking.max_chars: must be between 200 and 4000")
+    if not 0 <= ch.overlap < ch.max_chars:
+        errors.append("chunking.overlap: must be >= 0 and less than max_chars")
+    for name in chunker.PLACEHOLDER.findall(ch.record_template):
+        if name not in fields:
+            errors.append(f"chunking.record_template: unknown field {name!r}")
+
+    _check_prose("prompt.service_context", p.service_context, 500, errors)
+    _check_prose("prompt.description", p.description, 1000, errors)
+    _check_prose("prompt.aggregate_hint", p.aggregate_hint, 500, errors)
+    _check_prose("config.doc_summary", c.doc_summary, 300, errors)
+    _check_prose("config.query_task", c.query_task, 300, errors)
+    if len(p.answer_rules) > 10:
+        errors.append("prompt.answer_rules: at most 10 rules")
+    for i, rule in enumerate(p.answer_rules):
+        _check_prose(f"prompt.answer_rules[{i}]", rule, 200, errors)
+
+    for name in ("search_examples", "aggregate_examples"):
+        items = getattr(rt, name)
+        if not 3 <= len(items) <= 8:
+            errors.append(f"routing.{name}: needs 3 to 8 items")
+        for i, s in enumerate(items):
+            _check_prose(f"routing.{name}[{i}]", s, 200, errors)
+            if _SQL.search(s):
+                errors.append(f"routing.{name}[{i}]: must not contain SQL")
+    return errors
+
+
+def default_slots(records: list[dict], filename: str) -> DocSlots:
+    fields = record_fields(records)
+    numeric = [f for f in fields if _numeric_share(f, records) >= _NUMERIC_RATIO]
+    text = [f for f in fields if f not in numeric]
+    id_field = next(
+        (
+            f
+            for f in fields
+            if (f == "id" or f.endswith("_id"))
+            and all(r.get(f) is not None for r in records)
+            and len({str(r[f]) for r in records}) == len(records)
+        ),
+        None,
+    )
+    name = filename[:200]
+    return DocSlots(
+        config=ConfigSlots(
+            id_field=id_field,
+            text_fields=text,
+            numeric_fields=numeric,
+            filter_fields=[],
+            display_fields=fields[:5],
+            doc_summary=f"{name} 데이터",
+            default_top_k=5,
+            query_task="Given a question, retrieve relevant records that answer it",
+        ),
+        chunking=ChunkingSlots(
+            strategy="record",
+            max_chars=1000,
+            overlap=0,
+            record_template="\n".join(f"{f}: {{{f}}}" for f in text + numeric),
+        ),
+        prompt=PromptSlots(
+            service_context="", description=f"{name} 데이터", answer_rules=[], aggregate_hint=""
+        ),
+        routing=RoutingSlots(
+            search_examples=[
+                "이 데이터에서 관련 항목을 찾아줘",
+                "이 데이터에서 특정 이름을 찾아줘",
+                "이 데이터에서 설명이 비슷한 것을 찾아줘",
+            ],
+            aggregate_examples=["전체 몇 개야?", "가장 큰 값은?", "평균은 얼마야?"],
+        ),
+        config_source="default",
+    )
+
+
+def assign_ids(records: list[dict], id_field: str | None) -> list[dict]:
+    return [{**r, "_id": str(r[id_field]) if id_field else str(i)} for i, r in enumerate(records)]

@@ -1,0 +1,224 @@
+import copy
+
+import pytest
+
+from app import templating as t
+
+RECORDS = [{"id": i, "name": f"n{i}", "price": {"amount": i}, "cost": str(i)} for i in range(100)]
+RECORDS = [
+    {"id": r["id"], "name": r["name"], "price.amount": r["price"]["amount"], "cost": r["cost"]}
+    for r in RECORDS
+]
+
+
+def base() -> t.DocSlots:
+    return t.DocSlots(
+        config=t.ConfigSlots(
+            id_field="id",
+            text_fields=["name"],
+            numeric_fields=["cost"],
+            filter_fields=["name"],
+            display_fields=["name", "cost"],
+            doc_summary="상품 목록",
+            default_top_k=5,
+            query_task="Find products",
+        ),
+        chunking=t.ChunkingSlots(
+            strategy="record", max_chars=1000, overlap=0, record_template="{name} {price.amount}"
+        ),
+        prompt=t.PromptSlots(
+            service_context="쇼핑몰",
+            description="상품 데이터",
+            answer_rules=["짧게 답해"],
+            aggregate_hint="",
+        ),
+        routing=t.RoutingSlots(
+            search_examples=["a 찾아줘", "b 찾아줘", "c 찾아줘"],
+            aggregate_examples=["몇 개야?", "합계는?", "평균은?"],
+        ),
+    )
+
+
+def errs(mutate, records=RECORDS):
+    s = copy.deepcopy(base())
+    mutate(s)
+    return t.validate_slots(s, records)
+
+
+def has(mutate, sub, records=RECORDS):
+    assert any(sub in e for e in errs(mutate, records)), errs(mutate, records)
+
+
+def test_baseline_valid():
+    assert t.validate_slots(base(), RECORDS) == []
+    assert t.chunker.PLACEHOLDER and t.TEMPLATE_VERSION == "1.0.0"
+
+
+@pytest.mark.parametrize(
+    "name", ["text_fields", "numeric_fields", "filter_fields", "display_fields"]
+)
+def test_unknown_field(name):
+    has(lambda s: setattr(s.config, name, ["nope"]), "unknown field")
+
+
+def numeric_records(n):
+    return [{"v": 1 if i < n else "abc"} for i in range(100)]
+
+
+def test_numeric_ratio():
+    def m(s):
+        s.config.numeric_fields = ["v"]
+        s.config.id_field = None
+
+    has(m, "numeric", numeric_records(94))
+    assert errs(m, numeric_records(95)) == [] or all(
+        "numeric" not in e for e in errs(m, numeric_records(95))
+    )
+
+
+def test_id_field():
+    dup = [{"id": 1, "name": "a"}, {"id": 1, "name": "b"}]
+    none = [{"id": 1, "name": "a"}, {"id": None, "name": "b"}]
+
+    def m(s):
+        s.config.text_fields = ["name"]
+        s.config.numeric_fields = []
+        s.config.display_fields = ["name"]
+        s.config.filter_fields = []
+        s.chunking.record_template = "{name}"
+
+    has(m, "duplicate", dup)
+    has(m, "missing", none)
+
+    def m2(s):
+        m(s)
+        s.config.id_field = None
+
+    assert errs(m2, dup) == []
+
+
+@pytest.mark.parametrize("k", [2, 21])
+def test_top_k(k):
+    has(lambda s: setattr(s.config, "default_top_k", k), "default_top_k")
+
+
+@pytest.mark.parametrize("v", [199, 4001])
+def test_max_chars_bad(v):
+    has(lambda s: setattr(s.chunking, "max_chars", v), "max_chars")
+
+
+@pytest.mark.parametrize("v", [200, 4000])
+def test_max_chars_ok(v):
+    assert errs(lambda s: setattr(s.chunking, "max_chars", v)) == []
+
+
+@pytest.mark.parametrize("v", [-1, 1000])
+def test_overlap(v):
+    has(lambda s: setattr(s.chunking, "overlap", v), "overlap")
+
+
+def test_strategy_bypass():
+    s = base()
+    s.chunking = t.ChunkingSlots.model_construct(
+        strategy="bogus", max_chars=1000, overlap=0, record_template="{name}"
+    )
+    assert any("strategy" in e for e in t.validate_slots(s, RECORDS))
+
+
+@pytest.mark.parametrize("tpl", ["{nope}", "{name!r}", "{name:>10}", "{name.__class__}"])
+def test_template_bad(tpl):
+    has(lambda s: setattr(s.chunking, "record_template", tpl), "record_template")
+
+
+def test_template_dotted_ok():
+    assert errs(lambda s: setattr(s.chunking, "record_template", "{price.amount}")) == []
+
+
+PROSE = [
+    ("prompt", "service_context", 501),
+    ("prompt", "description", 1001),
+    ("config", "doc_summary", 301),
+    ("prompt", "aggregate_hint", 501),
+    ("config", "query_task", 301),
+]
+
+
+@pytest.mark.parametrize("obj,attr,n", PROSE)
+def test_prose_limits(obj, attr, n):
+    has(lambda s: setattr(getattr(s, obj), attr, "가" * n), attr)
+    assert errs(lambda s: setattr(getattr(s, obj), attr, "가" * (n - 1))) == []
+
+
+def test_rule_limits():
+    has(lambda s: setattr(s.prompt, "answer_rules", ["x"] * 11), "answer_rules")
+    has(lambda s: setattr(s.prompt, "answer_rules", ["x" * 201]), "answer_rules")
+
+
+@pytest.mark.parametrize("bad", ["{{ x }}", "{% if %}", "{# c #}"])
+def test_jinja_rejected(bad):
+    has(lambda s: setattr(s.prompt, "service_context", bad), "template syntax")
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "sk-" + "a" * 20,
+        "obk_" + "live_x",
+        "gh" + "p_x",
+        "github_" + "pat_x",
+        "AKIA" + "A" * 16,
+        "a1" * 16,
+    ],
+)
+def test_key_like_rejected(key):
+    has(lambda s: setattr(s.prompt, "description", f"see {key} ok"), "secret")
+
+
+def test_korean_prose_ok():
+    assert (
+        errs(lambda s: setattr(s.prompt, "description", "학교 급식 메뉴를 알려주는 챗봇입니다."))
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    "items", [["a", "b"], ["x"] * 9, ["y" * 201, "b", "c"], ["SELECT name FROM t", "b", "c"]]
+)
+def test_routing_bad(items):
+    has(lambda s: setattr(s.routing, "search_examples", items), "routing")
+
+
+DEFAULT_CASES = {
+    "csv": [{"name": f"n{i}", "age": str(i), "city": "서울"} for i in range(10)],
+    "nested": [{"name": f"n{i}", "price.amount": i} for i in range(10)],
+    "idless": [{"title": f"t{i}"} for i in range(5)],
+    "ragged": [{"a": 1, "b": "x"}, {"a": 2}, {"c": "z"}],
+}
+
+
+@pytest.mark.parametrize("key", DEFAULT_CASES)
+def test_defaults_validate(key):
+    r = DEFAULT_CASES[key]
+    d = t.default_slots(r, "x.csv")
+    assert t.validate_slots(d, r) == []
+    assert d.config_source == "default"
+
+
+def test_default_id_detection():
+    uniq = [{"product_id": i, "n": "a"} for i in range(3)]
+    dup = [{"id": 1, "n": "a"}, {"id": 1, "n": "b"}]
+    assert t.default_slots(uniq, "f").config.id_field == "product_id"
+    assert t.default_slots(dup, "f").config.id_field is None
+
+
+def test_assign_ids():
+    r = [{"k": "a"}, {"k": "b"}]
+    assert [x["_id"] for x in t.assign_ids(r, "k")] == ["a", "b"]
+    assert [x["_id"] for x in t.assign_ids(r, None)] == ["0", "1"]
+    assert "_id" not in r[0]
+
+
+def test_record_fields_and_is_number():
+    assert t.record_fields([{"_id": "0", "b": 1}, {"a": 2, "b": 3}]) == ["b", "a"]
+    assert t.is_number("12000") and t.is_number(1.5)
+    assert not (t.is_number(True) or t.is_number("nan") or t.is_number("x") or t.is_number(None))
