@@ -25,14 +25,11 @@ def _extra_fields(fields: list, record: dict, text: str) -> list:
 
 
 def answer(llm, system: str, question: str, hits: list, docs: dict, history: list) -> str:
-    records = {}
     blocks = []
     for h in hits:
         doc = docs[h.doc_slug]
-        if h.doc_slug not in records:
-            records[h.doc_slug] = {str(r.get("_id")): r for r in doc.records}
         text = doc.chunks[h.chunk_i]["text"]
-        record = records[h.doc_slug].get(h.record_id, {})
+        record = doc.by_id.get(h.record_id, {})
         extra = _extra_fields(doc.config.get("display_fields") or [], record, text)
         blocks.append("\n".join([f"[document: {h.doc_slug} | id: {h.record_id}]", text, *extra]))
     context = "\n\n".join(blocks) or "(no records found)"

@@ -290,7 +290,7 @@ def test_answer_appends_only_display_fields_missing_from_chunk_text(tmp_path):
     llm = SimpleNamespace(chat=lambda system, messages: sent.append(messages[-1]["content"]))
     doc = SimpleNamespace(
         config={"display_fields": ["name", "tag", "empty", "none"]},
-        records=[{"_id": "a", "name": "Rex", "tag": "good boy", "empty": "", "none": None}],
+        by_id={"a": {"_id": "a", "name": "Rex", "tag": "good boy", "empty": "", "none": None}},
         chunks=[{"text": "name: Rex"}],
     )
     hit = SimpleNamespace(doc_slug="pets", record_id="a", chunk_i=0)
@@ -303,7 +303,7 @@ def _answer_prompt(m, record, chunk_text, display_fields):
     llm = SimpleNamespace(chat=lambda system, messages: sent.append(messages[-1]["content"]))
     doc = SimpleNamespace(
         config={"display_fields": display_fields},
-        records=[{"_id": "a", **record}],
+        by_id={"a": {"_id": "a", **record}},
         chunks=[{"text": chunk_text}],
     )
     hit = SimpleNamespace(doc_slug="pets", record_id="a", chunk_i=0)

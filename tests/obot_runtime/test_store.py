@@ -40,6 +40,7 @@ def test_loads_docs_and_bots(tmp_path):
     assert set(docs) == {"people", "pets"}
     d = docs["pets"]
     assert d.slug == "pets" and len(d.records) == 5 and d.records[0]["_id"] == "r0"
+    assert list(d.by_id) == [f"r{i}" for i in range(5)] and d.by_id["r0"] is d.records[0]
     assert d.config["obot_base_url"] and d.chunking["strategy"] and "context" in d.prompt
     assert "search_examples" in d.routing and d.manifest["chunk_count"] == len(d.chunks) == 5
     bots = m.loader.load_bots(tmp_path / "obot_rag")

@@ -2,7 +2,7 @@
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 TEMPLATE_MAJOR = 1
@@ -33,6 +33,10 @@ class Doc:
     records: list
     chunks: list
     path: Path
+    by_id: dict = field(init=False, repr=False)  # record lookup for answer context
+
+    def __post_init__(self) -> None:
+        self.by_id = {str(r.get("_id")): r for r in self.records}
 
 
 @dataclass
