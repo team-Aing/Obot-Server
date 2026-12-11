@@ -235,3 +235,36 @@
 - [ ] **Step 3:** Implement router; add the spec §12.0 row.
 - [ ] **Step 4:** Full suite `uv run pytest -q` → PASS; ruff clean; `bash scripts/verify.sh` passes.
 - [ ] **Step 5:** Commit `feat(templates): add generated chat router with end-to-end tests`.
+
+---
+
+## Addendum (2026-12-11, user request): hardening + scale
+
+User decisions: chat `message` and every history turn `content` ≤ **1000** chars; do items "1 (safety/cost)" and "2 (scale)".
+
+### Task 8: Request limits + shared HTTP client
+
+**Files:** Modify `templates/obot_rag/fixed/{router.py,embed_client.py,llm/__init__.py}`, `docs/spec.md` §12.0 "Template runtime" row, design doc router bullet. Test: `tests/obot_runtime/test_e2e.py`, `tests/obot_runtime/test_store.py`.
+
+- `ChatRequest.message`: `Field(min_length=1, max_length=1000)`; `Turn.content`: `Field(min_length=1, max_length=1000)`. History stays ≤ 20 turns.
+- `embed_client.make_client(timeout)` returns a **cached** `httpx.Client` per `(timeout, id(TRANSPORT))` created lazily under a `threading.Lock`; callers stop using `with make_client() as c:` (no per-request close). Changing `TRANSPORT` (tests) yields a new client.
+- Spec §12.0 "Template runtime" row: append "chat `message` and each history `content` ≤ 1000 chars".
+- Tests: `test_message_over_1000_is_422`, `test_history_content_over_1000_is_422`, exactly 1000 chars → 200; `test_http_client_reused` (two embed calls → same client object; new TRANSPORT → different client).
+- Commit `fix(templates): cap chat messages at 1000 chars and reuse http clients`.
+
+### Task 9: Python 3.10 smoke job for generated code
+
+**Files:** Create `scripts/build_sample_obot_pkg.py` (server side, 3.12: writes a full `obot_rag/` package for 2 docs + 1 bot in obot mode with deterministic fake vectors, using `app.templating` only), `tests/obot_runtime/py310_smoke.py` (standalone, stdlib + numpy + httpx + fastapi only, **no** `app.`/`tests.` imports, no pytest): sets `embed_client.TRANSPORT` to an `httpx.MockTransport` faking `/embed/v1/embeddings` and an OpenAI-shaped `/llm/v1/chat/completions`, imports `obot_rag.router`, mounts it, uses `fastapi.testclient.TestClient` to assert: health 200, doc chat 200 with sources, bot chat 200, aggregate route → SQL → 200, message of 1001 chars → 422; plus `sql_agent.Database.run` denials (`DELETE`, `PRAGMA`, `ATTACH`, `SELECT 1) ; SELECT (1`, `zeroblob`) raise `SQLError`. Exits non-zero on failure, prints `py310 smoke OK`.
+- Modify `.github/workflows/ci.yml`: new job `generated-py310` (name `py310`): checkout, setup-uv, `uv sync --locked`, `uv run python scripts/build_sample_obot_pkg.py "$RUNNER_TEMP/gen"`, then `uv run --no-project --python 3.10 --with numpy --with httpx --with fastapi python -I tests/obot_runtime/py310_smoke.py "$RUNNER_TEMP/gen"`.
+- Also add both commands to `scripts/verify.sh` only if it already runs comparable checks; otherwise leave verify.sh alone.
+- Verify locally with the same two commands (uv can fetch 3.10).
+- Commit `ci(templates): run generated chatbot smoke test on python 3.10`.
+
+### Task 10: BM25 inverted index, float16 matrix, benchmark
+
+**Files:** Modify `templates/obot_rag/fixed/{retriever.py,store.py}`, `pyproject.toml` (pytest marker). Create `tests/obot_runtime/test_bench.py`.
+
+- `BM25.__init__` builds postings: `dict[token, (np.ndarray[int32] chunk_ids, np.ndarray[float32] tf)]` plus `len`/`avg`/`idf`; drop the per-chunk `Counter` list after build. `scores(query)` touches only postings of query tokens: `out[ids] += idf * tf * (k1+1) / (tf + k1 * norm[ids])`. Same results as before (keep existing tests green; add `test_bm25_matches_reference` comparing to a tiny brute-force implementation inside the test on random texts).
+- Store keeps `index.matrix` as **float16** (obot shards and user cache); retriever computes cosine in blocks of 8192 rows: `sims[i:j] = matrix[i:j].astype(np.float32) @ q`. Dim checks unchanged.
+- `test_bench.py` marked `@pytest.mark.slow`; `pyproject.toml` registers `slow` and default `addopts = "-m 'not slow'"`. Bench: 50 000 chunks, dim 1024 random normalized float16 matrix + synthetic Korean/English texts; asserts BM25 build < 10 s, `scores` < 0.2 s, block cosine top-k < 0.5 s, `matrix.nbytes == 50_000*1024*2`; prints timings. Run it once locally with `uv run pytest -m slow -q -s tests/obot_runtime/test_bench.py` and paste timings into the report.
+- Commit `perf(templates): inverted-index bm25 and float16 matrix with blocked cosine`.
