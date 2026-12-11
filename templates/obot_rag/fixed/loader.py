@@ -109,12 +109,32 @@ def validate_manifest(m: dict, slug: str) -> None:
             raise IndexLoadError(f"{name}: bad shard entry")
 
 
+def _check_config(config, name: str) -> None:
+    if not isinstance(config, dict):
+        raise IndexLoadError(f"{name}: must be a JSON object")
+    k = config.get("default_top_k")
+    if isinstance(k, bool) or not isinstance(k, int) or not 1 <= k <= 20:
+        raise IndexLoadError(f"{name}: default_top_k must be an integer from 1 to 20")
+
+
+def _check_rows(rows: list, name: str, keys: tuple = ()) -> None:
+    for n, row in enumerate(rows, 1):
+        if not isinstance(row, dict) or not all(k in row for k in keys):
+            need = f" with {', '.join(keys)}" if keys else ""
+            raise IndexLoadError(f"{name}: entry {n} must be a JSON object{need}")
+
+
 def _load_doc(d: Path) -> Doc:
     config = _json(d / "config.json")
+    _check_config(config, f"{d.name}/config.json")
     manifest = _json(d / "manifest.json")
+    validate_manifest(manifest, d.name)
     _check_major(config.get("obot_template_version"), f"{d.name}/config.json")
     _check_major(manifest.get("obot_template_version"), f"{d.name}/manifest.json")
-    validate_manifest(manifest, d.name)
+    records = _jsonl(d / "records.jsonl")
+    chunks = _jsonl(d / "chunks.jsonl")
+    _check_rows(records, f"{d.name}/records.jsonl")
+    _check_rows(chunks, f"{d.name}/chunks.jsonl", ("text", "record_id"))
     return Doc(
         slug=d.name,
         config=config,
@@ -122,8 +142,8 @@ def _load_doc(d: Path) -> Doc:
         prompt=_text(d / "prompt.md"),
         routing=_json(d / "routing.json"),
         manifest=manifest,
-        records=_jsonl(d / "records.jsonl"),
-        chunks=_jsonl(d / "chunks.jsonl"),
+        records=records,
+        chunks=chunks,
         path=d,
     )
 

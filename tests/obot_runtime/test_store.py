@@ -369,3 +369,41 @@ def test_bot_front_matter_tolerates_spacing(tmp_path):
     m = import_fresh(tmp_path)
     b = m.loader.load_bots(tmp_path / "obot_rag")["helper"]
     assert (b.slug, b.tone, b.documents) == ("helper", "friendly", ["people", "pets"])
+
+
+def _set_top_k(value):
+    def edit(d):
+        cfg = json.loads((d / "config.json").read_text())
+        cfg["default_top_k"] = value
+        (d / "config.json").write_text(json.dumps(cfg))
+
+    return edit
+
+
+def _rewrite_first_line(name, row):
+    def edit(d):
+        lines = (d / name).read_text().splitlines()
+        (d / name).write_text("\n".join([json.dumps(row), *lines[1:]]) + "\n")
+
+    return edit
+
+
+@pytest.mark.parametrize(
+    ("edit", "name"),
+    [
+        (lambda d: (d / "config.json").write_text("[1]"), "config.json"),
+        (_rewrite_first_line("records.jsonl", [1, 2]), "records.jsonl"),
+        (_rewrite_first_line("chunks.jsonl", {"i": 0, "record_id": "r0"}), "chunks.jsonl"),
+        (_rewrite_first_line("chunks.jsonl", {"i": 0, "text": "t"}), "chunks.jsonl"),
+        (_set_top_k("5"), "config.json"),
+        (_set_top_k(0), "config.json"),
+        (_set_top_k(21), "config.json"),
+        (_set_top_k(True), "config.json"),
+    ],
+)
+def test_malformed_data_files_raise_naming_the_file(tmp_path, edit, name):
+    build_package(tmp_path, DOCS)
+    edit(tmp_path / "obot_rag/data/pets")
+    m = import_fresh(tmp_path)
+    with pytest.raises(m.loader.IndexLoadError, match=f"pets/{name}"):
+        m.loader.load_docs(tmp_path / "obot_rag")
