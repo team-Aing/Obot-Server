@@ -47,23 +47,15 @@ def _text(v):
     return v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
 
 
-_DENIED_FUNCTIONS = {
-    "zeroblob",
-    "randomblob",
-    "printf",
-    "format",
-    "replace",
-    "group_concat",
-    "string_agg",
-    "hex",
-    "load_extension",
+# Allowlist, not denylist: anything that can build large strings (replace, printf,
+# group_concat, json_*, hex, zeroblob, char, ...) is refused at prepare time.
+_ALLOWED_FUNCTIONS = {
+    *("count", "sum", "avg", "min", "max", "total", "abs", "round"),
+    *("length", "lower", "upper", "substr", "substring", "trim", "ltrim", "rtrim", "instr"),
+    *("coalesce", "ifnull", "nullif", "iif", "typeof", "like", "glob"),
+    *("date", "time", "datetime", "julianday", "strftime"),
 }
-
-
-def _authorize(action, _arg1=None, name=None, *_):
-    if action == sqlite3.SQLITE_FUNCTION and str(name).lower() in _DENIED_FUNCTIONS:
-        return sqlite3.SQLITE_DENY  # memory blowups / extension loading
-    return sqlite3.SQLITE_OK if action in _ALLOWED else sqlite3.SQLITE_DENY
+MAX_SELECTS = 8  # SELECT cores per statement; bounds non-recursive `x || x` CTE doubling
 
 
 class Database:
@@ -72,13 +64,24 @@ class Database:
         self._conn = sqlite3.connect(":memory:", check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._tables = {}
+        self._selects = 0  # SELECT authorizer callbacks for the statement being prepared
         for doc in docs:
             self._load(doc)
         # Lock down only after loading: the loader itself needs CREATE/INSERT.
         self._conn.execute("PRAGMA query_only = ON")
-        self._conn.set_authorizer(_authorize)
+        self._conn.set_authorizer(self._authorize)
         if hasattr(self._conn, "setlimit"):
             self._conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_LENGTH)
+
+    def _authorize(self, action, _arg1=None, name=None, *_):
+        if action == sqlite3.SQLITE_SELECT:
+            self._selects += 1
+            if self._selects > MAX_SELECTS:
+                return sqlite3.SQLITE_DENY
+        if action == sqlite3.SQLITE_FUNCTION:
+            ok = str(name).lower() in _ALLOWED_FUNCTIONS
+            return sqlite3.SQLITE_OK if ok else sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK if action in _ALLOWED else sqlite3.SQLITE_DENY
 
     def _load(self, doc) -> None:
         cfg = doc.config
@@ -107,6 +110,7 @@ class Database:
         sql = sql.strip().removesuffix(";").strip()
         with self._lock:
             deadline = time.monotonic() + TIMEOUT_S
+            self._selects = 0
             try:
                 self._conn.set_progress_handler(lambda: time.monotonic() > deadline, 10000)
                 # Own lines so a trailing comment cannot swallow ") LIMIT"; fetchmany

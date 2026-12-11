@@ -181,3 +181,41 @@ def test_amplifying_functions_denied_and_length_limited(tmp_path):
     assert db.run(agg) == [{"n": 50, "lo": "0", "w": 1}]
     if hasattr(db._conn, "getlimit"):  # Python >= 3.11
         assert db._conn.getlimit(sqlite3.SQLITE_LIMIT_LENGTH) == 1_000_000
+
+
+def _doubling_cte(levels: int) -> str:
+    # non-recursive: each level doubles the previous string; 19 levels from "a" = 512 KiB
+    ctes = ["c0(x) AS (SELECT 'a')"]
+    ctes += [f"c{i}(x) AS (SELECT x || x FROM c{i - 1})" for i in range(1, levels + 1)]  # noqa: S608
+    return f"WITH {', '.join(ctes)} SELECT length(x) AS n FROM c{levels}"  # noqa: S608
+
+
+def test_function_allowlist_and_nesting_cap(tmp_path):
+    rows = [{"id": str(i), "name": "n", "day": "2026-12-0" + str(i % 9 + 1)} for i in range(20)]
+    m, db = _db(tmp_path, {"d": ("d.json", rows)})
+    for sql in (
+        'SELECT json_group_array(a.name) FROM "d" a, "d" b',
+        "SELECT char(65)",
+        "SELECT unicode('a')",
+        _doubling_cte(19),
+    ):
+        with pytest.raises(m.sql_agent.SQLError):
+            db.run(sql)
+    assert db.run(_doubling_cte(3)) == [{"n": 8}]
+    assert db.run('SELECT date("day") AS d FROM "d" WHERE "id" = \'0\'') == [{"d": "2026-12-01"}]
+
+
+def test_common_queries_still_allowed(tmp_path):
+    m, db = _db(tmp_path, {"d": ("d.json", [*NUM, {"id": "b", "name": "y", "price": "500"}])})
+    assert db.run(
+        "SELECT name, COUNT(*) AS c, SUM(price) AS s, AVG(price) AS a, MAX(price) AS x "
+        "FROM \"d\" WHERE name LIKE '%' GROUP BY name ORDER BY name"
+    ) == [
+        {"name": "x", "c": 3, "s": 21000.0, "a": 10500.0, "x": 12000.0},
+        {"name": "y", "c": 1, "s": 500.0, "a": 500.0, "x": 500.0},
+    ]
+    sub = 'SELECT n FROM (SELECT COUNT(*) AS n FROM (SELECT * FROM "d" WHERE price > 1000))'
+    assert db.run(sub) == [{"n": 2}]
+    assert db.run("SELECT date('2026-12-11 10:00') AS d, upper(name) AS u FROM \"d\" LIMIT 1") == [
+        {"d": "2026-12-11", "u": "X"}
+    ]
