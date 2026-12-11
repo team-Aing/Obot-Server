@@ -6,10 +6,14 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from fastapi import Depends
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import keys
 from app.auth import current_user
+from app.db import get_session
 from app.errors import ApiError
-from app.models import User
+from app.models import GithubInstallation, User
 
 
 @dataclass(frozen=True)
@@ -52,5 +56,90 @@ class _Unavailable:
         return unavailable
 
 
-async def get_github(user: User = Depends(current_user)) -> GitHubPort:
-    return _Unavailable()  # type: ignore[return-value]
+class _RealGitHubPort:
+    """Real GitHubPort backed by GitHub App installation tokens (§4.2).
+
+    Constructed from already-loaded user data and installation list so methods can run
+    after the ORM session is closed (spec §14 contract: no ORM access inside methods).
+    """
+
+    def __init__(
+        self,
+        access_token_enc: str,
+        installation_ids: list[int],
+        app_client,  # GitHubAppClient — typed as Any to avoid circular import in tests
+    ) -> None:
+        self._token = keys.decrypt_value(access_token_enc)
+        self._installation_ids = installation_ids
+        self._app = app_client
+
+    async def _installation_token(self) -> str:
+        """Return the first valid installation token (or raise 502 if none)."""
+        for inst_id in self._installation_ids:
+            try:
+                return await self._app.get_installation_token(inst_id)
+            except ApiError:
+                continue
+        raise ApiError(502, "GITHUB_ERROR", "GitHub App 설치를 찾을 수 없어요")
+
+    async def get_repo(self, full_name: str) -> RepoInfo | None:
+        for inst_id in self._installation_ids:
+            try:
+                token = await self._app.get_installation_token(inst_id)
+                data = await self._app.get_repo(full_name, token)
+                if data is not None:
+                    return RepoInfo(
+                        id=data["id"],
+                        full_name=data["full_name"],
+                        private=data["private"],
+                        can_push=data.get("permissions", {}).get("push", False),
+                    )
+            except ApiError:
+                continue
+        return None
+
+    async def branch_exists(self, full_name: str, branch: str) -> bool:
+        token = await self._installation_token()
+        return await self._app.branch_exists(full_name, branch, token)
+
+    async def find_fastapi_app(self, full_name: str, ref: str) -> str | None:
+        token = await self._installation_token()
+        tree = await self._app.get_tree(full_name, ref, token)
+        for item in tree:
+            if item.get("type") != "blob" or not item["path"].endswith(".py"):
+                continue
+            content = await self._app.get_file_content(full_name, item["path"], ref, token)
+            if content and "FastAPI()" in content:
+                return item["path"]
+        return None
+
+    async def list_dir(self, full_name: str, ref: str, path: str) -> list[str]:
+        token = await self._installation_token()
+        items = await self._app.get_contents(full_name, path, ref, token)
+        return [item["name"] for item in items]
+
+
+def _build_port(user: User, installations: list[GithubInstallation]) -> GitHubPort:
+    """Construct the right port type based on user state and config."""
+    from app.config import get_settings
+    from app.github_client import GitHubAppClient
+
+    cfg = get_settings()
+    if not cfg.github_app_id or not user.github_access_token_enc:
+        return _Unavailable()  # type: ignore[return-value]
+    return _RealGitHubPort(
+        access_token_enc=user.github_access_token_enc,
+        installation_ids=[i.installation_id for i in installations],
+        app_client=GitHubAppClient(),
+    )
+
+
+async def get_github(
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_session),
+) -> GitHubPort:
+    result = await db.execute(
+        select(GithubInstallation).where(GithubInstallation.user_id == user.user_id)
+    )
+    installations = result.scalars().all()
+    return _build_port(user, installations)
