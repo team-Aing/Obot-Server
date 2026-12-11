@@ -1,0 +1,133 @@
+"""Text-to-SQL over in-memory SQLite: query_only + authorizer + row cap, no keyword checks."""
+
+import json
+import math
+import sqlite3
+import threading
+import time
+
+from .llm import strip_code_fence
+
+MAX_ROWS = 100
+SAMPLE_ROWS = 3
+TIMEOUT_S = 5.0
+_ALLOWED = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION}
+
+SYSTEM_PROMPT = (
+    "You write one SQLite SELECT query that answers a question about the given tables.\n"
+    "- Use only the given tables and columns; quote every identifier with double quotes.\n"
+    "- Read only: a single statement.\n"
+    'Reply with JSON only: {"sql": "SELECT ..."}.'
+)
+
+
+class SQLError(Exception):
+    """The query was rejected or failed to run."""
+
+
+def _q(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _number(v):
+    """float for int/float (not bool) or a finite numeric string; else None."""
+    if isinstance(v, bool):
+        return None
+    try:
+        f = float(v) if isinstance(v, (int, float, str)) else None
+    except (ValueError, OverflowError):
+        return None
+    return f if f is not None and math.isfinite(f) else None
+
+
+def _text(v):
+    if v is None:
+        return None
+    return v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+
+
+def _authorize(action, *_):
+    return sqlite3.SQLITE_OK if action in _ALLOWED else sqlite3.SQLITE_DENY
+
+
+class Database:
+    def __init__(self, docs: list):
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(":memory:", check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._tables = {}
+        for doc in docs:
+            self._load(doc)
+        # Lock down only after loading: the loader itself needs CREATE/INSERT.
+        self._conn.execute("PRAGMA query_only = ON")
+        self._conn.set_authorizer(_authorize)
+
+    def _load(self, doc) -> None:
+        cfg = doc.config
+        numeric = set(cfg.get("numeric_fields") or [])
+        names = [cfg.get("id_field"), *(cfg.get("text_fields") or []), *numeric]
+        names += [*(cfg.get("filter_fields") or []), *(cfg.get("display_fields") or [])]
+        cols, seen = [], {"_id"}
+        for n in names:
+            if isinstance(n, str) and n.lower() not in seen:
+                seen.add(n.lower())
+                cols.append(n)
+        types = ["TEXT"] + ["REAL" if c in numeric else "TEXT" for c in cols]
+        self._tables[doc.slug] = list(zip(["_id", *cols], types, strict=True))
+        ddl = ", ".join(f"{_q(c)} {t}" for c, t in self._tables[doc.slug])
+        self._conn.execute(f"CREATE TABLE {_q(doc.slug)} ({ddl})")  # noqa: S608
+        marks = ", ".join("?" * len(types))
+        rows = []
+        for rec in doc.records:
+            row = [_text(rec.get("_id"))]
+            for c, t in zip(cols, types[1:], strict=True):
+                row.append(_number(rec.get(c)) if t == "REAL" else _text(rec.get(c)))
+            rows.append(row)
+        self._conn.executemany(f"INSERT INTO {_q(doc.slug)} VALUES ({marks})", rows)  # noqa: S608
+
+    def run(self, sql: str) -> list:
+        sql = sql.strip().removesuffix(";").strip()
+        deadline = time.monotonic() + TIMEOUT_S
+        with self._lock:
+            try:
+                self._conn.set_progress_handler(lambda: time.monotonic() > deadline, 10000)
+                # Own lines so a trailing comment cannot swallow ") LIMIT"; fetchmany
+                # because an unclosed /* still can.
+                cur = self._conn.execute(f"SELECT * FROM (\n{sql}\n) LIMIT {MAX_ROWS}")  # noqa: S608
+                return [dict(r) for r in cur.fetchmany(MAX_ROWS)]
+            except sqlite3.Error as e:
+                raise SQLError(str(e)) from e
+            finally:
+                self._conn.set_progress_handler(None, 0)
+
+    def describe(self) -> str:
+        parts = []
+        for table, cols in self._tables.items():
+            lines = [f"Table: {_q(table)}", "Columns:"]
+            lines += [f"- {_q(c)} {t}" for c, t in cols]
+            samples = self.run(f"SELECT * FROM {_q(table)} LIMIT {SAMPLE_ROWS}")  # noqa: S608
+            lines.append("Sample rows: " + json.dumps(samples, ensure_ascii=False))
+            parts.append("\n".join(lines))
+        return "\n\n".join(parts)
+
+
+def query(llm, question: str, db: Database):
+    """Generate and run SQL, retrying once with the error; None if both fail."""
+    messages = [
+        {"role": "user", "content": f"{db.describe()}\n\nQuestion: {question}"},
+    ]
+    for attempt in range(2):
+        reply = llm.chat(SYSTEM_PROMPT, messages, json_mode=True)
+        try:
+            sql = json.loads(strip_code_fence(reply))["sql"]
+            if not isinstance(sql, str):
+                raise SQLError('"sql" must be a string')
+            return sql, db.run(sql)
+        except (ValueError, TypeError, KeyError, SQLError) as e:
+            error = f"{type(e).__name__}: {e}"
+        if attempt == 0:
+            messages += [
+                {"role": "assistant", "content": reply},
+                {"role": "user", "content": f"That failed with {error}. Fix it."},
+            ]
+    return None

@@ -1,0 +1,151 @@
+import importlib
+import json
+
+import pytest
+
+from tests.obot_pkg import build_package, import_fresh
+
+
+class FakeLLM:
+    def __init__(self, *replies):
+        self.replies = list(replies)
+        self.calls = []
+
+    def chat(self, system, messages, json_mode=False):
+        self.calls.append((system, list(messages)))
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+
+def _load(tmp_path, docs):
+    build_package(tmp_path, docs, mode="user")
+    m = import_fresh(tmp_path)
+    for n in ("llm", "sql_agent", "query_router"):
+        setattr(m, n, importlib.import_module(f"obot_rag.{n}"))
+    return m, list(m.loader.load_docs(tmp_path / "obot_rag").values())
+
+
+def _db(tmp_path, docs, numeric=("price",)):
+    m, loaded = _load(tmp_path, docs)
+    for d in loaded:  # default slots do not guess numeric from CSV strings
+        d.config["numeric_fields"] = [f for f in numeric if f in d.records[0]]
+    return m, m.sql_agent.Database(loaded)
+
+
+NUM = [{"id": "a", "name": "x", "price": v} for v in ("12000", "9000", "n/a")]
+
+
+def test_denied_statements(tmp_path):
+    m, db = _db(tmp_path, {"t": ("t.json", [{"id": "a", "name": "x"}])})
+    for sql in (
+        'DELETE FROM "t"',
+        'UPDATE "t" SET name = 1',
+        'PRAGMA table_info("t")',
+        "ATTACH ':memory:' AS x",
+        'SELECT 1; DROP TABLE "t"',
+        "CREATE TABLE z(a)",
+    ):
+        with pytest.raises(m.sql_agent.SQLError):
+            db.run(sql)
+    assert db.run('SELECT name FROM "t"') == [{"name": "x"}]
+
+
+def test_row_cap(tmp_path):
+    rows = [{"id": str(i), "name": "n"} for i in range(250)]
+    m, db = _db(tmp_path, {"d": ("d.json", rows)})
+    assert len(db.run('SELECT * FROM "d"')) == 100
+    assert len(db.run('SELECT * FROM "d" -- trailing comment')) == 100
+
+
+def test_csv_numeric_strings_aggregate(tmp_path):
+    recs = [{"id": "a", "name": "x", "price": v} for v in ("12000", "9000", "n/a")]
+    recs += [{"id": "b", "name": "y", "price": True}, {"id": "c", "name": "z", "price": 10**400}]
+    m, db = _db(tmp_path, {"d": ("d.json", recs)})
+    assert db.run('SELECT MAX(price) AS m FROM "d"') == [{"m": 12000.0}]
+    assert db.run('SELECT COUNT(*) AS n FROM "d" WHERE price IS NULL')[0]["n"] == 3
+
+
+def test_odd_field_names(tmp_path):
+    recs = [{"id": "a", "price.amount": 5, "상품 명": "펜", 'a"b': "q"}]
+    m, db = _db(tmp_path, {"d": ("d.json", recs)})
+    cols = {c for r in db.run('SELECT * FROM "d"') for c in r}
+    assert {"price.amount", "상품 명", 'a"b'} <= cols
+    rows = db.run('SELECT "상품 명" AS n, "a""b" AS q FROM "d"')
+    assert rows == [{"n": "펜", "q": "q"}]
+
+
+def test_ragged_records_null(tmp_path):
+    recs = [{"id": "a", "name": "x", "tag": "t"}, {"id": "b", "name": "y"}]
+    m, db = _db(tmp_path, {"d": ("d.json", recs)})
+    assert db.run('SELECT tag FROM "d" ORDER BY id') == [{"tag": "t"}, {"tag": None}]
+
+
+def test_bot_db_one_table_per_doc(tmp_path):
+    m, db = _db(
+        tmp_path,
+        {
+            "a": ("a.json", [{"id": "1", "name": "x"}]),
+            "b": ("b.json", [{"id": "1", "name": "y"}]),
+        },
+    )
+    rows = db.run('SELECT a.name AS an, b.name AS bn FROM "a" a JOIN "b" b ON a.id = b.id')
+    assert rows == [{"an": "x", "bn": "y"}]
+
+
+def test_describe_lists_columns_and_samples(tmp_path):
+    m, db = _db(tmp_path, {"d": ("d.json", NUM)})
+    text = db.describe()
+    assert '"price" REAL' in text and '"name" TEXT' in text and "12000" in text
+
+
+def test_recursive_cte_denied_and_runaway_query_times_out(tmp_path, monkeypatch):
+    rows = [{"id": str(i), "name": "n"} for i in range(250)]
+    m, db = _db(tmp_path, {"d": ("d.json", rows)})
+    with pytest.raises(m.sql_agent.SQLError):
+        db.run("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT x FROM c")
+    assert db.run("WITH w AS (SELECT 1 AS x) SELECT x FROM w") == [{"x": 1}]
+    monkeypatch.setattr(m.sql_agent, "TIMEOUT_S", 0.2)
+    heavy = 'SELECT COUNT(*) FROM "d" a, "d" b, "d" c, "d" e'
+    with pytest.raises(m.sql_agent.SQLError, match="interrupted"):
+        db.run(heavy)
+
+
+ROUTE_DOCS = {"d": ("d.json", NUM)}
+
+
+@pytest.mark.parametrize(
+    ("reply", "want"),
+    [
+        ('```json\n{"route": "aggregate"}\n```', "aggregate"),
+        ("I think it is aggregate", "search"),
+        ('{"route": "x"}', "search"),
+        ('{"route": "aggregate"}', "aggregate"),
+        ("[1]", "search"),
+    ],
+)
+def test_route_fallbacks(tmp_path, reply, want):
+    m, docs = _load(tmp_path, ROUTE_DOCS)
+    assert m.query_router.route(FakeLLM(reply), "how many?", docs) == want
+
+
+def test_route_llm_error_and_examples(tmp_path):
+    m, docs = _load(tmp_path, ROUTE_DOCS)
+    assert m.query_router.route(FakeLLM(m.llm.LLMError("boom")), "q", docs) == "search"
+    llm = FakeLLM('{"route": "search"}')
+    m.query_router.route(llm, "q", docs)
+    system, messages = llm.calls[0]
+    assert docs[0].routing["aggregate_examples"][0] in system + messages[0]["content"]
+
+
+def test_query_retry_then_none(tmp_path):
+    m, db = _db(tmp_path, {"d": ("d.json", NUM)})
+    bad = json.dumps({"sql": "SELECT nope FROM d"})
+    llm = FakeLLM(bad, bad)
+    assert m.sql_agent.query(llm, "q", db) is None
+    assert "no such column" in llm.calls[1][1][-1]["content"]
+    good = json.dumps({"sql": 'SELECT COUNT(*) AS n FROM "d"'})
+    llm = FakeLLM("```json\n" + bad + "\n```", good)
+    assert m.sql_agent.query(llm, "q", db) == ('SELECT COUNT(*) AS n FROM "d"', [{"n": 3}])
+    assert m.sql_agent.query(FakeLLM("nope", '{"sql": 5}'), "q", db) is None
