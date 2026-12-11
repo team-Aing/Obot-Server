@@ -137,6 +137,8 @@ def _build(index: Index, doc: Doc) -> None:
         _fail(index, doc, f"index build failed: {type(e).__name__}")
 
 
+# shortcut: every process/worker builds its own user-mode index (N workers = N embedding
+# runs until the cache exists); upgrade to a lock file around the build if that costs too much.
 def ensure_building(index: Index, doc: Doc) -> None:
     # An unset variable (no cache_path, or missing_config) needs a restart, not a retry.
     with index.lock:

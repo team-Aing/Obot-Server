@@ -22,6 +22,8 @@ for _bot in BOTS.values():
         )
 INDEXES = {slug: store.open_index(doc) for slug, doc in DOCS.items()}
 BM25S = {slug: BM25([c["text"] for c in doc.chunks]) for slug, doc in DOCS.items()}
+# shortcut: each bot database copies its documents' records (memory grows with bots);
+# upgrade to one shared connection with a per-bot table allowlist if memory matters.
 DBS = {("rag", slug): sql_agent.Database([doc]) for slug, doc in DOCS.items()}
 DBS.update(
     {("bot", s): sql_agent.Database([DOCS[d] for d in b.documents]) for s, b in BOTS.items()}

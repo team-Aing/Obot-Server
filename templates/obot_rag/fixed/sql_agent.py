@@ -69,6 +69,8 @@ FLAT_SELECTS = 2  # the run() wrapper plus one SELECT core
 
 class Database:
     def __init__(self, docs: list):
+        # shortcut: one lock per database holds each query up to TIMEOUT_S, so concurrent
+        # aggregate questions queue; upgrade to per-request connections if that bites.
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(":memory:", check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
