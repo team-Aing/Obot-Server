@@ -36,6 +36,10 @@ def _hash(raw: str) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+def encrypt_value(plaintext: str) -> str:
+    return _fernet().encrypt(plaintext.encode()).decode()
+
+
 def decrypt(key: ApiKey) -> str:
     return _fernet().decrypt(key.key_encrypted.encode()).decode()
 

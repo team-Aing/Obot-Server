@@ -1,0 +1,314 @@
+"""Tests for GitHub OAuth login/callback, POST /auth/logout, GET /users/me (spec §4.2, F-02)."""
+
+import httpx
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import get_settings
+from app.models import User, new_id
+from app.oauth_state import create_state
+from tests.conftest import make_user, sign_in
+
+
+class _GitHubTransport(httpx.AsyncBaseTransport):
+    """Fake GitHub API — no network required (§11)."""
+
+    def __init__(self, *, github_id: int = 12345, login: str = "gh_user", name: str = "GH User"):
+        self.github_id = github_id
+        self.login = login
+        self.name = name
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        host = request.url.host
+        path = request.url.path
+        if host == "github.com" and path == "/login/oauth/access_token":
+            return httpx.Response(200, json={"access_token": "ghu_test", "token_type": "bearer"})
+        if host == "api.github.com" and path == "/user":
+            return httpx.Response(
+                200,
+                json={
+                    "id": self.github_id,
+                    "login": self.login,
+                    "name": self.name,
+                    "avatar_url": None,
+                },
+            )
+        return httpx.Response(404)
+
+
+def _gh_dep(*, github_id: int = 12345, login: str = "gh_user", name: str = "GH User"):
+    """Return a FastAPI dependency override for get_github_http."""
+
+    async def _inner():
+        async with httpx.AsyncClient(
+            transport=_GitHubTransport(github_id=github_id, login=login, name=name)
+        ) as client:
+            yield client
+
+    return _inner
+
+
+@pytest.fixture(autouse=True)
+def github_settings(monkeypatch):
+    monkeypatch.setenv("GITHUB_CLIENT_ID", "test_cid")
+    monkeypatch.setenv("GITHUB_CLIENT_SECRET", "test_csecret")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+def gh_app(app):
+    from app.routers.auth import get_github_http
+
+    app.dependency_overrides[get_github_http] = _gh_dep()
+    return app
+
+
+@pytest.fixture
+async def gh_client(gh_app):
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=gh_app), base_url="http://test"
+    ) as c:
+        yield c
+
+
+# ── Login ──────────────────────────────────────────────────────────────────────
+
+
+async def test_login_redirects_to_github(gh_client):
+    r = await gh_client.get("/auth/github/login", follow_redirects=False)
+    assert r.status_code == 302
+    assert "github.com/login/oauth/authorize" in r.headers["location"]
+    assert "client_id=test_cid" in r.headers["location"]
+
+
+async def test_login_location_includes_state(gh_client):
+    r = await gh_client.get("/auth/github/login", follow_redirects=False)
+    assert "state=" in r.headers["location"]
+
+
+async def test_login_valid_next_accepted(gh_client):
+    r = await gh_client.get("/auth/github/login?next=/dashboard", follow_redirects=False)
+    assert r.status_code == 302
+
+
+async def test_login_invalid_next_is_400(gh_client):
+    r = await gh_client.get("/auth/github/login?next=//evil.com", follow_redirects=False)
+    assert r.status_code == 400
+
+
+async def test_login_root_next_accepted(gh_client):
+    r = await gh_client.get("/auth/github/login?next=/", follow_redirects=False)
+    assert r.status_code == 302
+
+
+# ── Callback ───────────────────────────────────────────────────────────────────
+
+
+async def test_callback_invalid_state_is_400(gh_client):
+    r = await gh_client.get("/auth/github/callback?code=abc&state=bogus", follow_redirects=False)
+    assert r.status_code == 400
+
+
+async def test_callback_github_error_is_502(app, db: AsyncSession):
+    """GitHub returns no access_token (e.g. bad_verification_code) → 502."""
+
+    class _FailTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"error": "bad_verification_code"})
+
+    async def _fail_dep():
+        async with httpx.AsyncClient(transport=_FailTransport()) as client:
+            yield client
+
+    from app.routers.auth import get_github_http
+
+    app.dependency_overrides[get_github_http] = _fail_dep
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        raw = await create_state(db, "github")
+        await db.commit()
+        r = await c.get(f"/auth/github/callback?code=bad&state={raw}", follow_redirects=False)
+    assert r.status_code == 502
+
+
+async def test_callback_new_user_redirects_to_welcome(gh_client, db: AsyncSession):
+    raw = await create_state(db, "github")
+    await db.commit()
+    r = await gh_client.get(f"/auth/github/callback?code=abc&state={raw}", follow_redirects=False)
+    assert r.status_code == 302
+    assert "/welcome" in r.headers["location"]
+
+
+async def test_callback_new_user_is_new_true(gh_client, db: AsyncSession):
+    raw = await create_state(db, "github")
+    await db.commit()
+    await gh_client.get(f"/auth/github/callback?code=abc&state={raw}", follow_redirects=False)
+    result = await db.execute(select(User).where(User.github_id == 12345))
+    user = result.scalars().first()
+    assert user is not None and user.is_new is True
+
+
+async def test_callback_sets_session_cookie(gh_client, db: AsyncSession):
+    raw = await create_state(db, "github")
+    await db.commit()
+    r = await gh_client.get(f"/auth/github/callback?code=abc&state={raw}", follow_redirects=False)
+    assert get_settings().session_cookie in r.cookies
+
+
+async def test_callback_returning_user_redirects_to_root(gh_client, db: AsyncSession):
+    user = User(
+        user_id=new_id("u_"), github_id=12345, github_login="gh_user", name="GH User", is_new=False
+    )
+    db.add(user)
+    raw = await create_state(db, "github")
+    await db.commit()
+    r = await gh_client.get(f"/auth/github/callback?code=abc&state={raw}", follow_redirects=False)
+    assert r.status_code == 302
+    assert "/welcome" not in r.headers["location"]
+
+
+async def test_callback_uses_next_url(gh_client, db: AsyncSession):
+    raw = await create_state(db, "github", next_url="/my-page")
+    await db.commit()
+    r = await gh_client.get(f"/auth/github/callback?code=abc&state={raw}", follow_redirects=False)
+    assert r.status_code == 302
+    assert "/my-page" in r.headers["location"]
+
+
+async def test_callback_admin_login_sets_role(app, db: AsyncSession, monkeypatch):
+    monkeypatch.setenv("ADMIN_GITHUB_LOGINS", "admin_gh")
+    get_settings.cache_clear()
+    from app.routers.auth import get_github_http
+
+    app.dependency_overrides[get_github_http] = _gh_dep(
+        github_id=99, login="admin_gh", name="Admin"
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        raw = await create_state(db, "github")
+        await db.commit()
+        await c.get(f"/auth/github/callback?code=abc&state={raw}", follow_redirects=False)
+    result = await db.execute(select(User).where(User.github_id == 99))
+    user = result.scalars().first()
+    assert user is not None and user.role == "admin"
+
+
+async def test_callback_link_mode_adds_github_identity(app, db: AsyncSession):
+    """Signed-in DataGSM user links GitHub identity (AC5 identity-link flow)."""
+    from app.routers.auth import get_github_http
+
+    app.dependency_overrides[get_github_http] = _gh_dep(github_id=55555, login="new_gh")
+    existing = User(user_id=new_id("u_"), datagsm_id="dgsm_abc", name="DG User")
+    db.add(existing)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        await sign_in(db, c, existing)
+        raw = await create_state(db, "github", user_id=existing.user_id)
+        await db.commit()
+        r = await c.get(f"/auth/github/callback?code=abc&state={raw}", follow_redirects=False)
+    assert r.status_code == 302
+    await db.refresh(existing)
+    assert existing.github_id == 55555
+
+
+async def test_callback_duplicate_link_is_409(app, db: AsyncSession):
+    """GitHub id already owned by another user → 409."""
+    from app.routers.auth import get_github_http
+
+    app.dependency_overrides[get_github_http] = _gh_dep(github_id=12345, login="gh_user")
+    user_a = User(user_id=new_id("u_"), github_id=12345, github_login="gh_user", name="A")
+    user_b = User(user_id=new_id("u_"), datagsm_id="dgsm_b", name="B")
+    db.add_all([user_a, user_b])
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        await sign_in(db, c, user_b)
+        raw = await create_state(db, "github", user_id=user_b.user_id)
+        await db.commit()
+        r = await c.get(f"/auth/github/callback?code=abc&state={raw}", follow_redirects=False)
+    assert r.status_code == 409
+
+
+# ── Logout ─────────────────────────────────────────────────────────────────────
+
+
+async def test_logout_returns_204(user_client):
+    r = await user_client.client.post("/auth/logout")
+    assert r.status_code == 204
+
+
+async def test_logout_requires_session(client):
+    r = await client.post("/auth/logout")
+    assert r.status_code == 401
+
+
+async def test_logout_requires_csrf(app, db: AsyncSession):
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        user = await make_user(db)
+        from app.auth import create_session
+
+        token = await create_session(db, user)
+        await db.commit()
+        c.cookies.set(get_settings().session_cookie, token)
+        r = await c.post("/auth/logout")  # no X-OBot-CSRF header
+    assert r.status_code == 403
+
+
+async def test_logout_invalidates_session(user_client):
+    await user_client.client.post("/auth/logout")
+    r = await user_client.client.get("/users/me")
+    assert r.status_code == 401
+
+
+# ── /users/me ──────────────────────────────────────────────────────────────────
+
+
+async def test_me_requires_session(client):
+    r = await client.get("/users/me")
+    assert r.status_code == 401
+
+
+async def test_me_returns_expected_fields(user_client):
+    r = await user_client.client.get("/users/me")
+    assert r.status_code == 200
+    body = r.json()
+    for field_name in (
+        "user_id",
+        "name",
+        "role",
+        "is_new",
+        "github_login",
+        "github_connected",
+        "datagsm_connected",
+        "csrf_token",
+    ):
+        assert field_name in body, f"missing field: {field_name}"
+
+
+async def test_me_github_connected_true_for_github_user(user_client):
+    r = await user_client.client.get("/users/me")
+    body = r.json()
+    assert body["github_connected"] is True
+    assert body["datagsm_connected"] is False
+
+
+async def test_me_github_connected_false_for_datagsm_user(app, db: AsyncSession):
+    dg_user = User(user_id=new_id("u_"), datagsm_id="dgsm_xyz", name="DG User")
+    db.add(dg_user)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        si = await sign_in(db, c, dg_user)
+        r = await si.client.get("/users/me")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["github_connected"] is False
+    assert body["datagsm_connected"] is True
