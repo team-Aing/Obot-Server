@@ -6,6 +6,7 @@ import threading
 import httpx
 import numpy as np
 
+USER_VARS = ["EMBED_BASE_URL", "EMBED_API_KEY", "EMBED_MODEL"]
 TRANSPORT = None  # tests set an httpx.MockTransport
 
 
@@ -44,13 +45,22 @@ def embedding_key_set(mode: str) -> bool:
     return bool(os.getenv("OBOT_EMBED_KEY" if mode == "obot" else "EMBED_API_KEY"))
 
 
+def missing_vars(mode: str) -> list:
+    """Unset variables the mode needs, in documentation order."""
+    names = ["OBOT_EMBED_KEY"] if mode == "obot" else USER_VARS
+    return [n for n in names if not os.getenv(n)]
+
+
+def require_vars(mode: str) -> None:
+    missing = missing_vars(mode)
+    if missing:
+        raise MissingEmbeddingConfig(", ".join(missing) + " not set")
+
+
 def embed(texts: list, mode: str, config: dict, manifest: dict, query: bool = False) -> np.ndarray:
+    require_vars(mode)
     base, key_name, model = _settings(mode, config, manifest)
     key = os.getenv(key_name)
-    if not key:
-        raise MissingEmbeddingConfig(f"{key_name} not set")
-    if mode != "obot" and not base:
-        raise MissingEmbeddingConfig("EMBED_BASE_URL not set")
     if not model:
         raise MissingEmbeddingConfig("EMBED_MODEL not set")
     if query and mode == "obot":

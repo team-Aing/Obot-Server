@@ -53,13 +53,12 @@ def _open_obot(doc: Doc) -> np.ndarray:
         )
     if not parts:
         return np.zeros((0, 0), dtype=np.float16)
-    return np.vstack(parts).astype(np.float16)
+    return np.vstack(parts).astype(np.float16, copy=False)
 
 
 def _cache_path(doc: Doc) -> Path:
-    model = os.getenv("EMBED_MODEL")
-    if not model:
-        raise embed_client.MissingEmbeddingConfig("EMBED_MODEL not set")
+    embed_client.require_vars("user")
+    model = os.environ["EMBED_MODEL"]
     safe = re.sub(r"[^A-Za-z0-9._-]", "_", model)
     base = Path(os.getenv("OBOT_CACHE_DIR", ".obot_cache"))
     return base / doc.slug / f"{doc.manifest['content_hash']}-{safe}.f16.npy"
@@ -72,7 +71,7 @@ def _read_cache(path: Path, doc: Doc) -> np.ndarray | None:
         return None
     if arr.ndim != 2 or arr.shape[0] != doc.manifest["chunk_count"]:
         return None
-    return arr.astype(np.float16)
+    return arr.astype(np.float16, copy=False)
 
 
 def _build(index: Index, doc: Doc) -> None:

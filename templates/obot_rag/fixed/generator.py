@@ -10,6 +10,15 @@ def _ask(llm, system: str, history: list, prompt: str) -> str:
     return llm.chat(system, messages)
 
 
+def _extra_fields(fields: list, record: dict, text: str) -> list:
+    """Display fields whose value the chunk text does not already show."""
+    return [
+        f"{f}: {record[f]}"
+        for f in fields
+        if record.get(f) not in (None, "") and str(record[f]) not in text
+    ]
+
+
 def answer(llm, system: str, question: str, hits: list, docs: dict, history: list) -> str:
     records = {}
     blocks = []
@@ -17,12 +26,10 @@ def answer(llm, system: str, question: str, hits: list, docs: dict, history: lis
         doc = docs[h.doc_slug]
         if h.doc_slug not in records:
             records[h.doc_slug] = {str(r.get("_id")): r for r in doc.records}
-        block = f"[document: {h.doc_slug} | id: {h.record_id}]\n{doc.chunks[h.chunk_i]['text']}"
+        text = doc.chunks[h.chunk_i]["text"]
         record = records[h.doc_slug].get(h.record_id, {})
-        shown = [f"{f}: {record[f]}" for f in doc.config.get("display_fields") or [] if f in record]
-        if shown:
-            block += "\n" + "\n".join(shown)
-        blocks.append(block)
+        extra = _extra_fields(doc.config.get("display_fields") or [], record, text)
+        blocks.append("\n".join([f"[document: {h.doc_slug} | id: {h.record_id}]", text, *extra]))
     context = "\n\n".join(blocks) or "(no records found)"
     return _ask(llm, system, history, f"Context:\n{context}\n\nQuestion: {question}")
 

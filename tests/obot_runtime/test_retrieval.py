@@ -1,6 +1,7 @@
 import importlib
 import json
 import math
+from types import SimpleNamespace
 
 import httpx
 import numpy as np
@@ -279,3 +280,17 @@ def test_only_selected_providers_key_is_sent(tmp_path, monkeypatch):
     assert [r.url.host for r in seen] == ["api.anthropic.com"]
     sent = b"".join(k.encode() + v.encode() for k, v in seen[0].headers.items()) + seen[0].content
     assert ok.encode() not in sent and bk.encode() not in sent
+
+
+def test_answer_appends_only_display_fields_missing_from_chunk_text(tmp_path):
+    m, _ = _mods(tmp_path, {"pets": ("pets.json", [{"id": "a", "name": "Rex"}])})
+    sent = []
+    llm = SimpleNamespace(chat=lambda system, messages: sent.append(messages[-1]["content"]))
+    doc = SimpleNamespace(
+        config={"display_fields": ["name", "tag", "empty", "none"]},
+        records=[{"_id": "a", "name": "Rex", "tag": "good boy", "empty": "", "none": None}],
+        chunks=[{"text": "name: Rex"}],
+    )
+    hit = SimpleNamespace(doc_slug="pets", record_id="a", chunk_i=0)
+    m.generator.answer(llm, "sys", "q", [hit], {"pets": doc}, [])
+    assert "[document: pets | id: a]\nname: Rex\ntag: good boy\n\nQuestion: q" in sent[0]

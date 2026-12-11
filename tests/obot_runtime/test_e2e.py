@@ -269,14 +269,34 @@ def test_user_mode_missing_embed_key_503_without_retry(tmp_path, monkeypatch, ca
     monkeypatch.delenv("EMBED_API_KEY")
     client, router = _serve(tmp_path, Fake(), mode="user")
     index = router.INDEXES["products"]
-    index.thread.join(5)
-    first = index.thread
+    assert index.thread is None and index.missing_config  # known unset at boot: no build starts
     with caplog.at_level(logging.WARNING, logger="obot_rag"):
         for _ in range(3):
             r = _ask(client, "/obot/rag/products/chat")
             assert r.status_code == 503 and r.json() == {"detail": "EMBED_API_KEY not set"}
-    assert index.thread is first and not index.thread.is_alive()
+    assert index.thread is None
     assert not [rec for rec in caplog.records if rec.name == "obot_rag"]
+
+
+def test_user_mode_all_embedding_vars_unset_lists_every_name(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
+    client, _ = _serve(tmp_path, Fake(), mode="user")
+    r = _ask(client, "/obot/rag/products/chat")
+    assert r.status_code == 503
+    assert r.json() == {"detail": "EMBED_BASE_URL, EMBED_API_KEY, EMBED_MODEL not set"}
+
+
+def test_default_slots_context_lists_each_record_line_once(tmp_path, monkeypatch):
+    _keys(monkeypatch)
+    fake = Fake()
+    client, _ = _serve(tmp_path, fake)
+    assert _ask(client, "/obot/rag/products/chat").status_code == 200
+    prompt = fake.answers[0]["messages"][-1]["content"]
+    blocks = prompt.removeprefix("Context:\n").split("\n\nQuestion:")[0].split("\n\n")
+    assert len(blocks) == 3
+    for block in blocks:
+        lines = block.splitlines()[1:]  # first line is the [document: ...] header
+        assert len(lines) == 3 and len(set(lines)) == 3
 
 
 def test_llm_error_502_without_key(tmp_path, monkeypatch):
