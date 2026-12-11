@@ -1,7 +1,5 @@
 """Chat endpoints over the generated documents and bots. Indexes load when this is imported."""
 
-import logging
-import threading
 from pathlib import Path
 from typing import Literal
 
@@ -12,7 +10,6 @@ from . import embed_client, generator, llm, query_router, sql_agent, store
 from .loader import IndexLoadError, load_bots, load_docs
 from .retriever import BM25, search
 
-log = logging.getLogger("obot_rag")
 _BASE = Path(__file__).parent
 
 DOCS = load_docs(_BASE)
@@ -29,7 +26,6 @@ DBS = {("rag", slug): sql_agent.Database([doc]) for slug, doc in DOCS.items()}
 DBS.update(
     {("bot", s): sql_agent.Database([DOCS[d] for d in b.documents]) for s, b in BOTS.items()}
 )
-_retry_lock = threading.Lock()
 
 router = APIRouter()
 
@@ -52,10 +48,10 @@ def _require_ready(docs: list) -> None:
             continue
         if index.missing_config:  # an unset variable needs a restart, not a retry
             raise HTTPException(503, index.error)
-        with _retry_lock:  # log each build failure once, then restart the build
-            if index.error:
-                log.warning("obot_rag: %s: embedding index build failed: %s", doc.slug, index.error)
-            store.ensure_building(index, doc)
+        wait = store.retry_in(index)
+        if wait:  # index.error is logged by the build; the client only gets the wait
+            raise HTTPException(503, f"obot index build failed; retrying in {wait}s")
+        store.ensure_building(index, doc)
         raise HTTPException(503, "obot index is warming up")
 
 

@@ -118,6 +118,11 @@ def test_bot_slug_must_match_file_name(tmp_path):
         m.loader.load_bots(tmp_path / "obot_rag")
 
 
+def _skip_backoff(monkeypatch, m, seconds=601):
+    now = time.monotonic()
+    monkeypatch.setattr(m.store, "clock", lambda: now + seconds)
+
+
 def test_ensure_building_single_start_under_race(tmp_path, monkeypatch):
     _user_env(monkeypatch, tmp_path)
     build_package(tmp_path, DOCS, mode="user")
@@ -128,6 +133,7 @@ def test_ensure_building_single_start_under_race(tmp_path, monkeypatch):
     assert idx.error and not idx.ready.is_set()
     calls = []
     m.embed_client.TRANSPORT = counting_transport(calls)
+    _skip_backoff(monkeypatch, m)
     barrier = threading.Barrier(8)
 
     def go():
@@ -202,6 +208,7 @@ def test_user_mode_failure_then_retry(tmp_path, monkeypatch):
         time.sleep(0.01)
     assert idx.error and KEY not in idx.error and not idx.ready.is_set()
     m.embed_client.TRANSPORT = counting_transport([])
+    _skip_backoff(monkeypatch, m)
     deadline = time.time() + 5
     while idx.error is not None and time.time() < deadline:
         m.store.ensure_building(idx, doc)
@@ -277,3 +284,38 @@ def test_http_client_reused(tmp_path):
     assert m.embed_client.make_client(30.0) is not first
     m.embed_client.TRANSPORT = counting_transport([])
     assert m.embed_client.make_client(60.0) is not first
+
+
+def test_failed_build_backs_off_then_resumes_remaining_batches(tmp_path, monkeypatch):
+    _user_env(monkeypatch, tmp_path)
+    build_package(tmp_path, DOCS, mode="user")
+    calls, ok = [], counting_transport([])
+
+    def handler(request):
+        calls.append(len(json.loads(request.content)["input"]))
+        if len(calls) in (3, 4):  # the last batch fails twice
+            return httpx.Response(500, json={"error": KEY})
+        return ok.handle_request(request)
+
+    m = import_fresh(tmp_path, httpx.MockTransport(handler))
+    now = [1000.0]
+    monkeypatch.setattr(m.store, "clock", lambda: now[0])
+    doc = m.loader.load_docs(tmp_path / "obot_rag")["people"]
+    idx = m.store.open_index(doc)
+    idx.thread.join(5)
+    assert calls == [64, 64, 22] and idx.error and KEY not in idx.error
+    assert m.store.retry_in(idx) == 30 and len(idx.partial) == 2
+    for _ in range(5):
+        now[0] += 5
+        m.store.ensure_building(idx, doc)
+    assert calls == [64, 64, 22] and m.store.retry_in(idx) == 5
+
+    now[0] += 5
+    m.store.ensure_building(idx, doc)
+    idx.thread.join(5)
+    assert calls == [64, 64, 22, 22] and m.store.retry_in(idx) == 60  # doubled
+
+    now[0] += 60
+    m.store.ensure_building(idx, doc)
+    assert idx.ready.wait(5) and calls == [64, 64, 22, 22, 22]
+    assert idx.matrix.shape == (150, 8) and idx.partial == [] and idx.failures == 0

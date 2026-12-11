@@ -47,11 +47,13 @@ class Fake:
         self.gate = threading.Event()
         self.gate.set()
         self.answers = []
+        self.embed_calls = 0
 
     def handler(self, request):
         body = json.loads(request.content)
         if request.url.path.endswith("/embeddings"):
             self.gate.wait(5)
+            self.embed_calls += 1
             if self.embed_status != 200:
                 return httpx.Response(self.embed_status, json={"error": KEY})
             data = [
@@ -248,20 +250,27 @@ def test_user_mode_warming_up_503_then_ok(tmp_path, monkeypatch):
     assert r.json()["sources"]
 
 
-def test_user_mode_build_failure_logged_once_and_retried(tmp_path, monkeypatch, caplog):
+def test_user_mode_build_failure_logged_once_backs_off_and_retries(tmp_path, monkeypatch, caplog):
     _user_env(monkeypatch)
     fake = Fake(embed_status=500)
-    client, router = _serve(tmp_path, fake, mode="user")
-    index = router.INDEXES["products"]
-    index.thread.join(5)
-    assert index.error
-    fake.embed_status = 200
     with caplog.at_level(logging.WARNING, logger="obot_rag"):
-        r = _ask(client, "/obot/rag/products/chat")
-    assert r.status_code == 503
+        client, router = _serve(tmp_path, fake, mode="user")
+        index = router.INDEXES["products"]
+        index.thread.join(5)
+        assert index.error and fake.embed_calls == 1
+        fake.embed_status = 200
+        for _ in range(5):
+            r = _ask(client, "/obot/rag/products/chat")
+            assert r.status_code == 503
+            assert r.json() == {"detail": "obot index build failed; retrying in 30s"}
+    assert fake.embed_calls == 1 and not index.ready.is_set()
     logged = [rec.getMessage() for rec in caplog.records if rec.name == "obot_rag"]
     assert len(logged) == 1 and "products" in logged[0] and KEY not in logged[0]
-    assert index.ready.wait(5)
+    now = router.store.clock()
+    monkeypatch.setattr(router.store, "clock", lambda: now + 31)
+    r = _ask(client, "/obot/rag/products/chat")
+    assert r.status_code == 503 and r.json() == {"detail": "obot index is warming up"}
+    assert index.ready.wait(5) and fake.embed_calls == 2
     assert _ask(client, "/obot/rag/products/chat").status_code == 200
 
 

@@ -2,10 +2,13 @@
 
 import hashlib
 import io
+import logging
+import math
 import os
 import re
 import tempfile
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -15,6 +18,10 @@ from . import embed_client
 from .loader import Doc, IndexLoadError, validate_manifest
 
 BATCH = 64
+RETRY_BASE_S = 30  # first wait after a failed build; doubles per consecutive failure
+RETRY_MAX_S = 600
+clock = time.monotonic  # module attribute so tests can move time
+log = logging.getLogger("obot_rag")
 
 
 @dataclass
@@ -26,6 +33,9 @@ class Index:
     thread: threading.Thread | None = None
     cache_path: Path | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
+    failures: int = 0  # consecutive failed builds
+    retry_at: float = 0.0  # clock() before which no rebuild starts
+    partial: list = field(default_factory=list)  # embedded batches kept across retries
 
 
 def _open_obot(doc: Doc) -> np.ndarray:
@@ -74,14 +84,34 @@ def _read_cache(path: Path, doc: Doc) -> np.ndarray | None:
     return arr.astype(np.float16, copy=False)
 
 
+def _embed_remaining(index: Index, doc: Doc) -> np.ndarray:
+    """Embed the batches not yet in index.partial; earlier batches survive a failure."""
+    texts = [c["text"] for c in doc.chunks]
+    for i in range(len(index.partial) * BATCH, len(texts), BATCH):
+        index.partial.append(
+            embed_client.embed(texts[i : i + BATCH], "user", doc.config, doc.manifest)
+        )
+    if not index.partial:
+        return np.zeros((0, 0), np.float16)
+    return np.vstack(index.partial).astype(np.float16)
+
+
+def _fail(index: Index, doc: Doc, error: str) -> None:
+    index.error = error
+    index.failures += 1
+    delay = min(RETRY_MAX_S, RETRY_BASE_S * 2 ** (index.failures - 1))
+    index.retry_at = clock() + delay
+    log.warning("obot_rag: %s: embedding index build failed: %s", doc.slug, error)
+
+
+def retry_in(index: Index) -> int:
+    """Whole seconds until a failed build may restart; 0 when it may start now."""
+    return max(0, math.ceil(index.retry_at - clock())) if index.failures else 0
+
+
 def _build(index: Index, doc: Doc) -> None:
     try:
-        texts = [c["text"] for c in doc.chunks]
-        parts = [
-            embed_client.embed(texts[i : i + BATCH], "user", doc.config, doc.manifest)
-            for i in range(0, len(texts), BATCH)
-        ]
-        arr = np.vstack(parts).astype(np.float16) if parts else np.zeros((0, 0), np.float16)
+        arr = _embed_remaining(index, doc)
         path = index.cache_path
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
@@ -94,12 +124,15 @@ def _build(index: Index, doc: Doc) -> None:
                 os.remove(tmp)
         index.matrix = arr
         index.error = None
+        index.partial, index.failures = [], 0
         index.ready.set()
-    except embed_client.EmbeddingError as e:
+    except embed_client.MissingEmbeddingConfig as e:  # needs a restart: no retry, no log
         index.error = str(e)
-        index.missing_config = isinstance(e, embed_client.MissingEmbeddingConfig)
+        index.missing_config = True
+    except embed_client.EmbeddingError as e:
+        _fail(index, doc, str(e))
     except Exception as e:  # never surface str(e): it could carry paths or values
-        index.error = f"index build failed: {type(e).__name__}"
+        _fail(index, doc, f"index build failed: {type(e).__name__}")
 
 
 def ensure_building(index: Index, doc: Doc) -> None:
@@ -108,6 +141,8 @@ def ensure_building(index: Index, doc: Doc) -> None:
         if index.ready.is_set() or index.cache_path is None or index.missing_config:
             return
         if index.thread is not None and index.thread.is_alive():
+            return
+        if retry_in(index):
             return
         index.error = None
         index.thread = threading.Thread(target=_build, args=(index, doc), daemon=True)
