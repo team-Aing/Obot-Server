@@ -319,3 +319,37 @@ def test_failed_build_backs_off_then_resumes_remaining_batches(tmp_path, monkeyp
     m.store.ensure_building(idx, doc)
     assert idx.ready.wait(5) and calls == [64, 64, 22, 22, 22]
     assert idx.matrix.shape == (150, 8) and idx.partial == [] and idx.failures == 0
+
+
+def test_dim_change_between_retries_restarts_from_scratch(tmp_path, monkeypatch):
+    _user_env(monkeypatch, tmp_path)
+    build_package(tmp_path, DOCS, mode="user")
+    calls, state = [], {"dim": 8, "fail_at": 2}
+
+    def handler(request):
+        n = len(json.loads(request.content)["input"])
+        calls.append(n)
+        if len(calls) == state["fail_at"]:
+            return httpx.Response(500, json={"error": KEY})
+        data = [{"index": i, "embedding": v} for i, v in enumerate(_vec(n, state["dim"]))]
+        return httpx.Response(200, json={"data": data})
+
+    m = import_fresh(tmp_path, httpx.MockTransport(handler))
+    now = [1000.0]
+    monkeypatch.setattr(m.store, "clock", lambda: now[0])
+    doc = m.loader.load_docs(tmp_path / "obot_rag")["people"]
+    idx = m.store.open_index(doc)
+    idx.thread.join(5)
+    assert calls == [64, 64] and len(idx.partial) == 1
+
+    state["dim"] = 4  # the provider's model changed between retries
+    now[0] += 30
+    m.store.ensure_building(idx, doc)
+    idx.thread.join(5)
+    assert calls == [64, 64, 64] and idx.partial == [] and "dim" in idx.error
+    assert not idx.ready.is_set() and KEY not in idx.error
+
+    now[0] += 60
+    m.store.ensure_building(idx, doc)
+    assert idx.ready.wait(5) and calls == [64, 64, 64, 64, 64, 22]
+    assert idx.matrix.shape == (150, 4)

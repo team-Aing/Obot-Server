@@ -88,9 +88,11 @@ def _embed_remaining(index: Index, doc: Doc) -> np.ndarray:
     """Embed the batches not yet in index.partial; earlier batches survive a failure."""
     texts = [c["text"] for c in doc.chunks]
     for i in range(len(index.partial) * BATCH, len(texts), BATCH):
-        index.partial.append(
-            embed_client.embed(texts[i : i + BATCH], "user", doc.config, doc.manifest)
-        )
+        batch = embed_client.embed(texts[i : i + BATCH], "user", doc.config, doc.manifest)
+        if index.partial and batch.shape[1] != index.partial[0].shape[1]:
+            index.partial = []  # kept batches came from another model: start over next time
+            raise embed_client.EmbeddingError("embedding dim changed between batches")
+        index.partial.append(batch)
     if not index.partial:
         return np.zeros((0, 0), np.float16)
     return np.vstack(index.partial).astype(np.float16)
