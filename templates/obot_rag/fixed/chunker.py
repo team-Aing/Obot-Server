@@ -22,8 +22,10 @@ def _split(text: str, prefix: str, max_chars: int, overlap: int) -> list[str]:
     """Overlapping windows; later pieces carry the id prefix and still fit max_chars."""
     if len(text) <= max_chars:
         return [text]
-    width = max(1, max_chars - len(prefix))
-    step = max(1, width - overlap)
+    # Bound the prefix and overlap so the step stays >= max_chars / 4 (chunk count is linear).
+    prefix = prefix[: max_chars // 2]
+    width = max_chars - len(prefix)
+    step = width - min(overlap, width // 2)
     pieces = [text[:max_chars]]
     start = max(1, max_chars - overlap)
     while True:

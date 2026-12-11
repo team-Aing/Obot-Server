@@ -70,3 +70,15 @@ def test_chunk_records_indexes():
         [{"_id": "x", "a": "1"}, {"_id": "y", "a": ""}, {"_id": "z", "a": "3"}], ch, {}
     )
     assert out == [{"i": 0, "record_id": "x", "text": "1"}, {"i": 1, "record_id": "z", "text": "3"}]
+
+
+@pytest.mark.parametrize(
+    ("record_id", "max_chars", "overlap"), [("x" * 64, 200, 150), ("y" * 300, 200, 0)]
+)
+def test_record_split_long_prefix_keeps_chunk_count_linear(record_id, max_chars, overlap):
+    text = "가" * 4000
+    ch = {"strategy": "record_split", "max_chars": max_chars, "overlap": overlap}
+    ch["record_template"] = "{t}"
+    pieces = chunker.chunk_record({"t": text}, record_id, ch, {"id_field": "sku"})
+    assert all(len(p) <= max_chars for p in pieces)
+    assert len(pieces) <= 4 * len(text) // max_chars + 2
