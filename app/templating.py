@@ -1,11 +1,16 @@
 """Slot models, validation, and deterministic defaults for the generated-chatbot templates."""
 
+import hashlib
 import importlib.util
+import io
+import json
 import math
 import re
 from pathlib import Path
 from typing import Literal, get_args
 
+import numpy as np
+from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from pydantic import BaseModel
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
@@ -214,3 +219,122 @@ def default_slots(records: list[dict], filename: str) -> DocSlots:
 
 def assign_ids(records: list[dict], id_field: str | None) -> list[dict]:
     return [{**r, "_id": str(r[id_field]) if id_field else str(i)} for i, r in enumerate(records)]
+
+
+_ENV = Environment(
+    loader=FileSystemLoader(TEMPLATES_DIR / "obot_rag" / "fill"),
+    undefined=StrictUndefined,
+    autoescape=False,  # noqa: S701 - output is JSON/Markdown, not HTML
+    keep_trailing_newline=True,
+    trim_blocks=True,
+    lstrip_blocks=True,
+)
+
+
+def fixed_files() -> dict[str, bytes]:
+    root = TEMPLATES_DIR / "obot_rag" / "fixed"
+    return {
+        f"obot_rag/{p.relative_to(root).as_posix()}": p.read_bytes()
+        for p in sorted(root.rglob("*"))
+        if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"
+    }
+
+
+def render_document(
+    doc_slug: str, filename: str, slots: DocSlots, obot_base_url: str
+) -> dict[str, str]:
+    ctx = {
+        "c": slots.config,
+        "ch": slots.chunking,
+        "p": slots.prompt,
+        "r": slots.routing,
+        "slug": doc_slug,
+        "filename": filename,
+        "template_version": TEMPLATE_VERSION,
+        "config_source": slots.config_source,
+        "obot_base_url": obot_base_url,
+    }
+    base = f"obot_rag/data/{doc_slug}"
+    return {
+        f"{base}/{name}": _ENV.get_template(f"{name}.j2").render(ctx)
+        for name in ("config.json", "chunking.json", "prompt.md", "routing.json")
+    }
+
+
+def render_bot(
+    bot_slug: str, doc_slugs: list[str], tone: str, language: str, system_prompt: str
+) -> dict[str, str]:
+    text = _ENV.get_template("bot.md.j2").render(
+        slug=bot_slug,
+        documents=doc_slugs,
+        tone=tone,
+        language=language,
+        system_prompt=system_prompt,
+    )
+    return {f"obot_rag/bots/{bot_slug}.md": text}
+
+
+def chunk_records(records: list[dict], slots: DocSlots) -> list[dict]:
+    return chunker.chunk_records(records, slots.chunking.model_dump(), slots.config.model_dump())
+
+
+def _jsonl(rows: list[dict]) -> bytes:
+    return "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows).encode()
+
+
+def build_index_files(
+    doc_slug: str,
+    records: list[dict],
+    slots: DocSlots,
+    mode: Literal["obot", "user"],
+    model: str | None,
+    vectors: np.ndarray | None,
+    shard_bytes: int = 45 * 1024 * 1024,
+) -> dict[str, bytes]:
+    if (mode == "obot") != (vectors is not None):
+        raise ValueError("vectors are required in obot mode and not allowed in user mode")
+    recs = assign_ids(records, slots.config.id_field)
+    chunks = chunk_records(recs, slots)
+    chunks_bytes = _jsonl(chunks)
+    base = f"obot_rag/data/{doc_slug}"
+    files = {f"{base}/records.jsonl": _jsonl(recs), f"{base}/chunks.jsonl": chunks_bytes}
+
+    shards: list[dict] = []
+    dim = None
+    if vectors is not None:
+        if vectors.ndim != 2 or vectors.shape[0] != len(chunks):
+            raise ValueError("vectors must have shape (len(chunks), dim)")
+        dim = int(vectors.shape[1])
+        v = vectors.astype(np.float32)
+        norms = np.linalg.norm(v, axis=1, keepdims=True)
+        v = (v / np.where(norms == 0, 1, norms)).astype(np.float16)
+        per = max(1, (shard_bytes - 128) // (dim * 2))
+        for n, start in enumerate(range(0, len(v), per)):
+            buf = io.BytesIO()
+            np.save(buf, v[start : start + per], allow_pickle=False)
+            data = buf.getvalue()
+            name = f"embeddings-{n:03d}.f16.npy"
+            files[f"{base}/{name}"] = data
+            shards.append(
+                {
+                    "file": name,
+                    "rows": len(v[start : start + per]),
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                }
+            )
+
+    manifest = {
+        "obot_template_version": TEMPLATE_VERSION,
+        "slug": doc_slug,
+        "embedding_mode": mode,
+        "embedding_model": model if mode == "obot" else None,
+        "dim": dim,
+        "normalized": True,
+        "content_hash": hashlib.sha256(chunks_bytes).hexdigest(),
+        "chunk_count": len(chunks),
+        "shards": shards,
+    }
+    files[f"{base}/manifest.json"] = (
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
+    ).encode()
+    return files

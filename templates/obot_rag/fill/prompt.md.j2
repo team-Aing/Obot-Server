@@ -1,0 +1,22 @@
+Answer only from the provided context.
+If the context does not contain the answer, say you don't know.
+Answer in the language of the question.
+When you refer to records, cite their record ids.
+{% if p.service_context %}
+
+{{ p.service_context }}
+{% endif %}
+{% if p.description %}
+
+{{ p.description }}
+{% endif %}
+{% if p.answer_rules %}
+
+{% for rule in p.answer_rules %}
+- {{ rule }}
+{% endfor %}
+{% endif %}
+{% if p.aggregate_hint %}
+
+{{ p.aggregate_hint }}
+{% endif %}
