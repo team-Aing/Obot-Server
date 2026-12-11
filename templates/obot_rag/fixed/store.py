@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 
 from . import embed_client
-from .loader import Doc, IndexLoadError, validate_manifest
+from .loader import Doc, IndexLoadError
 
 BATCH = 64
 RETRY_BASE_S = 30  # first wait after a failed build; doubles per consecutive failure
@@ -153,7 +153,6 @@ def ensure_building(index: Index, doc: Doc) -> None:
 
 def open_index(doc: Doc) -> Index:
     index = Index()
-    validate_manifest(doc.manifest, doc.slug)
     if doc.manifest["embedding_mode"] == "obot":
         index.matrix = _open_obot(doc)
         index.ready.set()
