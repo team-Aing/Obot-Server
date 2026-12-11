@@ -79,8 +79,7 @@ def record_fields(records: list[dict]) -> list[str]:
     seen: dict[str, None] = {}
     for r in records:
         for k in r:
-            if k != "_id":
-                seen.setdefault(k, None)
+            seen.setdefault(k, None)
     return list(seen)
 
 
@@ -129,6 +128,9 @@ def _check_record_template(
 def _check_id_field(
     id_field: str | None, fields: set, records: list[dict], errors: list[str]
 ) -> None:
+    if "_id" in fields and id_field != "_id":
+        errors.append('config.id_field: records already have "_id"; use "_id"')
+        return
     if id_field is None:
         return
     if id_field not in fields:
@@ -215,15 +217,20 @@ def default_slots(records: list[dict], filename: str) -> DocSlots:
     fields = record_fields(records)
     numeric = [f for f in fields if _numeric_share(f, records) >= _NUMERIC_RATIO]
     text = [f for f in fields if f not in numeric]
-    id_field = next(
-        (
-            f
-            for f in fields
-            if (_ID_NAME.search(f) or _ID_CAMEL.search(f))
-            and all(r.get(f) is not None for r in records)
-            and len({str(r[f]) for r in records}) == len(records)
-        ),
-        None,
+    # A user `_id` (e.g. a MongoDB export) is the record id; never overwrite it.
+    id_field = (
+        "_id"
+        if "_id" in fields
+        else next(
+            (
+                f
+                for f in fields
+                if (_ID_NAME.search(f) or _ID_CAMEL.search(f))
+                and all(r.get(f) is not None for r in records)
+                and len({str(r[f]) for r in records}) == len(records)
+            ),
+            None,
+        )
     )
     name = _safe_name(filename)
     # every field is in text or numeric, so a detected id_field is always in the template
@@ -262,8 +269,8 @@ def default_slots(records: list[dict], filename: str) -> DocSlots:
 
 def assign_ids(records: list[dict], id_field: str | None) -> list[dict]:
     # every index path passes here, default slots included, so the check lives here
-    if any("_id" in r for r in records):
-        raise ValueError("field _id is reserved")
+    if id_field != "_id" and any("_id" in r for r in records):
+        raise ValueError('records already have "_id"; set config.id_field to "_id"')
     return [{**r, "_id": str(r[id_field]) if id_field else str(i)} for i, r in enumerate(records)]
 
 

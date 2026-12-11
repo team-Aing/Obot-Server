@@ -209,7 +209,7 @@ def test_assign_ids():
 
 
 def test_record_fields_and_is_number():
-    assert t.record_fields([{"_id": "0", "b": 1}, {"a": 2, "b": 3}]) == ["b", "a"]
+    assert t.record_fields([{"_id": "0", "b": 1}, {"a": 2, "b": 3}]) == ["_id", "b", "a"]
     assert t.is_number("12000") and t.is_number(1.5)
     assert not (t.is_number(True) or t.is_number("nan") or t.is_number("x") or t.is_number(None))
 
@@ -292,12 +292,23 @@ def test_record_strategy_rejects_records_over_max_chars():
     assert t.validate_slots(d, records) == []
 
 
-def test_user_field_named_id_is_reserved():
-    records = [{"_id": "x", "name": "a"}]
-    with pytest.raises(ValueError, match="field _id is reserved"):
-        t.assign_ids(records, None)
-    with pytest.raises(ValueError, match="field _id is reserved"):
-        t.prepare_index(records, t.default_slots(records, "f.json"))
+def test_user_id_field_is_used_as_record_id():
+    records = [{"_id": "x", "name": "a"}, {"_id": "y", "name": "b"}]
+    d = t.default_slots(records, "f.json")
+    assert d.config.id_field == "_id"
+    assert t.validate_slots(d, records) == []
+    recs, _ = t.prepare_index(records, d)
+    assert [r["_id"] for r in recs] == ["x", "y"]
+    d.config.id_field = "name"
+    assert 'config.id_field: records already have "_id"; use "_id"' in t.validate_slots(d, records)
+    with pytest.raises(ValueError, match='set config.id_field to "_id"'):
+        t.assign_ids(records, "name")
+
+
+def test_duplicate_user_id_is_a_validation_error():
+    records = [{"_id": "x", "name": "a"}, {"_id": "x", "name": "b"}]
+    d = t.default_slots(records, "f.json")
+    assert "config.id_field: '_id' has duplicate values" in t.validate_slots(d, records)
 
 
 def test_errors_keep_section_order():
