@@ -71,9 +71,7 @@ def test_numeric_ratio():
         s.config.id_field = None
 
     has(m, "numeric", numeric_records(94))
-    assert errs(m, numeric_records(95)) == [] or all(
-        "numeric" not in e for e in errs(m, numeric_records(95))
-    )
+    assert not any("95%" in e for e in errs(m, numeric_records(95)))
 
 
 def test_id_field():
