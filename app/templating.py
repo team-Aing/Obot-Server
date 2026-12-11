@@ -79,14 +79,10 @@ def record_fields(records: list[dict]) -> list[str]:
 def is_number(v) -> bool:
     if isinstance(v, bool):
         return False
-    if isinstance(v, (int, float)):
-        return math.isfinite(v)
-    if isinstance(v, str):
-        try:
-            return math.isfinite(float(v))
-        except ValueError:
-            return False
-    return False
+    try:
+        return math.isfinite(float(v)) if isinstance(v, (int, float, str)) else False
+    except (ValueError, OverflowError):
+        return False
 
 
 def _numeric_share(field: str, records: list[dict]) -> float:
@@ -160,6 +156,13 @@ def validate_slots(slots: DocSlots, records: list[dict]) -> list[str]:
     return errors
 
 
+def _safe_name(filename: str) -> str:
+    name = re.sub(r"[{}%#]", "", filename)
+    name = KEY_LIKE.sub("문서", name).strip()[:200]
+    # truncation can cut a key-like run below its pattern length; re-check
+    return "문서" if not name or KEY_LIKE.search(name) else name
+
+
 def default_slots(records: list[dict], filename: str) -> DocSlots:
     fields = record_fields(records)
     numeric = [f for f in fields if _numeric_share(f, records) >= _NUMERIC_RATIO]
@@ -168,13 +171,13 @@ def default_slots(records: list[dict], filename: str) -> DocSlots:
         (
             f
             for f in fields
-            if (f == "id" or f.endswith("_id"))
+            if f.lower().endswith("id")
             and all(r.get(f) is not None for r in records)
             and len({str(r[f]) for r in records}) == len(records)
         ),
         None,
     )
-    name = filename[:200]
+    name = _safe_name(filename)
     return DocSlots(
         config=ConfigSlots(
             id_field=id_field,
@@ -184,7 +187,7 @@ def default_slots(records: list[dict], filename: str) -> DocSlots:
             display_fields=fields[:5],
             doc_summary=f"{name} 데이터",
             default_top_k=5,
-            query_task="Given a question, retrieve relevant records that answer it",
+            query_task="Given a question, retrieve records that answer it",
         ),
         chunking=ChunkingSlots(
             strategy="record",

@@ -222,3 +222,31 @@ def test_record_fields_and_is_number():
     assert t.record_fields([{"_id": "0", "b": 1}, {"a": 2, "b": 3}]) == ["b", "a"]
     assert t.is_number("12000") and t.is_number(1.5)
     assert not (t.is_number(True) or t.is_number("nan") or t.is_number("x") or t.is_number(None))
+
+
+def test_is_number_huge_int():
+    assert t.is_number(10**400) is False
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "a1" * 20 + ".csv",
+        "{{ x }}.csv",
+        "{% if %}.json",
+        "{# c #}.jsonl",
+        "가" * 500,
+        "sk-" + "a" * 20,
+        "",
+    ],
+)
+def test_defaults_sanitize_filename(name):
+    r = [{"name": "a"}, {"name": "b"}]
+    assert t.validate_slots(t.default_slots(r, name), r) == []
+
+
+@pytest.mark.parametrize("field", ["ID", "userId", "UserID", "user_id", "id"])
+def test_default_id_case_insensitive(field):
+    r = [{field: 1, "n": "a"}, {field: 2, "n": "b"}]
+    assert t.default_slots(r, "f").config.id_field == field
+    assert t.default_slots([{field: 1}, {field: None}], "f").config.id_field is None
