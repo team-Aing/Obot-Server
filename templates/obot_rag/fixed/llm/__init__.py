@@ -23,6 +23,19 @@ def strip_code_fence(text: str) -> str:
     return match.group(1).strip() if match else text.strip()
 
 
+def normalize_turns(messages: list) -> list:
+    """Start with a user turn and alternate roles (Anthropic and vLLM/gemma reject others)."""
+    out = []
+    for m in messages:
+        if not out and m["role"] == "assistant":
+            continue
+        if out and out[-1]["role"] == m["role"]:
+            out[-1] = {"role": m["role"], "content": f"{out[-1]['content']}\n\n{m['content']}"}
+        else:
+            out.append({"role": m["role"], "content": m["content"]})
+    return out
+
+
 def post_json(provider: str, url: str, headers: dict, payload: dict) -> dict:
     try:
         r = embed_client.make_client(60.0).post(url, json=payload, headers=headers)

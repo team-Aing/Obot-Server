@@ -6,6 +6,7 @@ from . import (
     JSON_INSTRUCTION,
     OPENAI_MAX_COMPLETION_TOKENS,
     LLMError,
+    normalize_turns,
     post_json,
     strip_code_fence,
 )
@@ -17,7 +18,7 @@ def chat_completion(
     """token_param names the output cap: OpenAI wants max_completion_tokens, vLLM max_tokens."""
     payload = {
         "model": model,
-        "messages": [{"role": "system", "content": system}, *messages],
+        "messages": [{"role": "system", "content": system}, *normalize_turns(messages)],
         token_param: max_tokens,
     }
     if json_mode:

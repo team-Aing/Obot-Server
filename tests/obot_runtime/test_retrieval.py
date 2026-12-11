@@ -330,22 +330,36 @@ def test_sql_answer_caps_rows(tmp_path):
     assert '[{"n": 1}]' in sent[1] and "truncated" not in sent[1]
 
 
-def test_anthropic_normalizes_turns(tmp_path, monkeypatch):
+UNNORMALIZED = [
+    {"role": "assistant", "content": "a0"},
+    {"role": "user", "content": "u1"},
+    {"role": "user", "content": "u2"},
+    {"role": "assistant", "content": "a1"},
+    {"role": "assistant", "content": "a2"},
+    {"role": "user", "content": "u3"},
+]
+NORMALIZED = [
+    {"role": "user", "content": "u1\n\nu2"},
+    {"role": "assistant", "content": "a1\n\na2"},
+    {"role": "user", "content": "u3"},
+]
+
+
+@pytest.mark.parametrize(
+    ("var", "reply", "turns"),
+    [
+        ("ANTHROPIC_API_KEY", {"content": [{"type": "text", "text": "ok"}]}, lambda b: b),
+        ("OPENAI_API_KEY", {"choices": [{"message": {"content": "ok"}}]}, lambda b: b[1:]),
+        ("OBOT_LLM_KEY", {"choices": [{"message": {"content": "ok"}}]}, lambda b: b[1:]),
+    ],
+)
+def test_every_provider_normalizes_turns(tmp_path, monkeypatch, var, reply, turns):
     m, _ = _mods(tmp_path, {"d": ("d.json", KO)})
-    seen, m.embed_client.TRANSPORT = _capture({"content": [{"type": "text", "text": "ok"}]})
-    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
-    msgs = [
-        {"role": "assistant", "content": "a0"},
-        {"role": "user", "content": "u1"},
-        {"role": "user", "content": "u2"},
-        {"role": "assistant", "content": "a1"},
-        {"role": "assistant", "content": "a2"},
-        {"role": "user", "content": "u3"},
-    ]
-    m.llm.create({}).chat("sys", msgs)
-    assert json.loads(seen[0].content)["messages"] == [
-        {"role": "user", "content": "u1\n\nu2"},
-        {"role": "assistant", "content": "a1\n\na2"},
-        {"role": "user", "content": "u3"},
-    ]
-    assert msgs[1] == {"role": "user", "content": "u1"}
+    for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OBOT_LLM_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    seen, m.embed_client.TRANSPORT = _capture(reply)
+    monkeypatch.setenv(var, KEY)
+    msgs = [dict(t) for t in UNNORMALIZED]
+    m.llm.create({"obot_base_url": "https://obot.test"}).chat("sys", msgs)
+    assert turns(json.loads(seen[0].content)["messages"]) == NORMALIZED
+    assert msgs == UNNORMALIZED
