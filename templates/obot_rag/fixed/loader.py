@@ -135,13 +135,18 @@ def load_docs(base: Path) -> dict:
     return {d.name: _load_doc(d) for d in sorted(root.iterdir()) if d.is_dir()}
 
 
+def _header_line(line: str) -> tuple:
+    key, value = line.split(":", 1)  # ValueError without ":" -> bad front-matter
+    return key.strip(), value.strip()
+
+
 def _load_bot(path: Path) -> Bot:
     lines = _text(path).split("\n")
     try:
         end = lines.index("---", 1)
         if lines[0] != "---":
             raise ValueError
-        head = dict(ln.split(": ", 1) for ln in lines[1:end])
+        head = dict(_header_line(ln) for ln in lines[1:end])
         docs = [s.strip() for s in head["documents"].split(",") if s.strip()]
         if head["slug"] != path.stem:
             raise IndexLoadError(f"{path.name}: front-matter slug differs from file name")

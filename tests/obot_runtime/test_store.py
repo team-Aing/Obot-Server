@@ -354,3 +354,17 @@ def test_dim_change_between_retries_restarts_from_scratch(tmp_path, monkeypatch)
     m.store.ensure_building(idx, doc)
     assert idx.ready.wait(5) and calls == [64, 64, 64, 64, 64, 22]
     assert idx.matrix.shape == (150, 4)
+
+
+def test_bot_front_matter_tolerates_spacing(tmp_path):
+    build_package(tmp_path, DOCS, bots=BOTS)
+    bp = tmp_path / "obot_rag/bots/helper.md"
+    text = (
+        bp.read_text()
+        .replace("slug: helper", "slug:helper ")
+        .replace("tone: friendly", "tone:  friendly")
+    )
+    bp.write_text(text)
+    m = import_fresh(tmp_path)
+    b = m.loader.load_bots(tmp_path / "obot_rag")["helper"]
+    assert (b.slug, b.tone, b.documents) == ("helper", "friendly", ["people", "pets"])

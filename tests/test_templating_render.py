@@ -193,3 +193,12 @@ def test_render_bot_rejects_key_like_system_prompt():
     with pytest.raises(ValueError, match="system_prompt") as e:
         render_bot("b", ["doc"], "t", "ko", f"Use {key} please")
     assert key not in str(e.value)
+
+
+@pytest.mark.parametrize(
+    ("docs", "tone", "language"),
+    [([], "t", "ko"), (["a", "a"], "t", "ko"), (["a"], " ", "ko"), (["a"], "t", "")],
+)
+def test_render_bot_rejects_empty_or_duplicate_values(docs, tone, language):
+    with pytest.raises(ValueError):
+        render_bot("b", docs, tone, language, "p")

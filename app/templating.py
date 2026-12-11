@@ -289,16 +289,24 @@ def render_document(
     }
 
 
+def _check_bot_header(bot_slug: str, doc_slugs: list[str], tone: str, language: str) -> None:
+    for slug in (bot_slug, *doc_slugs):
+        _check_slug(slug)
+    if not doc_slugs or len(set(doc_slugs)) != len(doc_slugs):
+        raise ValueError("a bot needs one or more distinct document slugs")
+    for v in (tone, language):
+        if not v.strip():
+            raise ValueError("tone and language must not be empty")
+        if "\n" in v or "\r" in v or "---" in v:
+            raise ValueError("front-matter values must not contain a newline or '---'")
+
+
 def render_bot(
     bot_slug: str, doc_slugs: list[str], tone: str, language: str, system_prompt: str
 ) -> dict[str, str]:
-    for slug in (bot_slug, *doc_slugs):
-        _check_slug(slug)
+    _check_bot_header(bot_slug, doc_slugs, tone, language)
     if KEY_LIKE.search(system_prompt):
         raise ValueError("system_prompt looks like it contains a secret key")
-    for v in (tone, language):
-        if "\n" in v or "\r" in v or "---" in v:
-            raise ValueError("front-matter values must not contain a newline or '---'")
     text = _ENV.get_template("bot.md.j2").render(
         slug=bot_slug,
         documents=doc_slugs,
