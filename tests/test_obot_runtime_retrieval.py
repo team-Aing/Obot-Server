@@ -80,10 +80,52 @@ def test_search_across_two_docs_returns_both(tmp_path, monkeypatch):
 
 def test_search_dim_mismatch_names_doc(tmp_path, monkeypatch):
     monkeypatch.setenv("OBOT_EMBED_KEY", KEY)
-    m, docs = _mods(tmp_path, {"d": ("d.json", KO)}, _qtransport([1.0, 0.0]))
-    bm = m.retriever.BM25([c["text"] for c in docs["d"].chunks])
-    with pytest.raises(m.loader.IndexLoadError, match="d"):
-        m.retriever.search([(docs["d"], _index(m, np.ones((3, 5))), bm)], "q", 2)
+    m, docs = _mods(tmp_path, {"mydoc": ("d.json", KO)}, _qtransport([1.0, 0.0]))
+    bm = m.retriever.BM25([c["text"] for c in docs["mydoc"].chunks])
+    with pytest.raises(m.loader.IndexLoadError, match=r"^mydoc:"):
+        m.retriever.search([(docs["mydoc"], _index(m, np.ones((3, 5))), bm)], "q", 2)
+
+
+def test_unready_index_makes_no_embedding_call(tmp_path):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(500)
+
+    m, docs = _mods(tmp_path, {"d": ("d.json", KO)}, httpx.MockTransport(handler))
+    bm = m.retriever.BM25([])
+    with pytest.raises(m.loader.IndexLoadError, match=r"^d:"):
+        m.retriever.search([(docs["d"], m.store.Index(), bm)], "q", 2)
+    assert calls == []
+
+
+def test_one_embedding_request_per_group(tmp_path, monkeypatch):
+    monkeypatch.setenv("OBOT_EMBED_KEY", KEY)
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1.0, 0.0]}]})
+
+    m, docs = _mods(
+        tmp_path, {"x": ("x.json", KO), "y": ("y.json", KO)}, httpx.MockTransport(handler)
+    )
+    trio = [
+        (d, _index(m, [[1, 0]] * 3), m.retriever.BM25([c["text"] for c in d.chunks]))
+        for d in docs.values()
+    ]
+    m.retriever.search(trio, "q", 2)
+    assert len(calls) == 1
+    docs["y"].manifest["embedding_model"] = "other-model"
+    m.retriever.search(trio, "q", 2)
+    assert len(calls) == 3
+
+
+def test_bm25_empty_inputs(tmp_path):
+    m, _ = _mods(tmp_path, {"d": ("d.json", KO)})
+    assert len(m.retriever.BM25([]).scores("q")) == 0
+    assert m.retriever.BM25(["", "  "]).scores("q").tolist() == [0.0, 0.0]
 
 
 def test_llm_pick_order(tmp_path, monkeypatch):
@@ -174,3 +216,28 @@ def test_history_truncated_to_10(tmp_path, monkeypatch):
     assert "[document: d | id: a]" in last and "무선이어폰" in last and "q?" in last
     m.generator.sql_answer(Fake(), "sys", "q?", "SELECT 1", [{"n": 1}], hist)
     assert len(sent[1]) == 11 and "SELECT 1" in sent[1][-1]["content"]
+
+
+def test_only_selected_providers_key_is_sent(tmp_path, monkeypatch):
+    m, _ = _mods(tmp_path, {"d": ("d.json", KO)})
+    cfg = {"obot_base_url": "https://obot.test"}
+    msgs = [{"role": "user", "content": "hi"}]
+    oa = {"choices": [{"message": {"content": "ok"}}]}
+    ak, ok, bk = "a" + "k-1", "o" + "k-2", "b" + "k-3"
+    for var in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OBOT_LLM_KEY"):
+        monkeypatch.delenv(var, raising=False)
+
+    seen, m.embed_client.TRANSPORT = _capture(oa)
+    monkeypatch.setenv("OBOT_LLM_KEY", bk)
+    m.llm.create(cfg).chat("s", msgs)
+    assert [str(r.url) for r in seen] == ["https://obot.test/llm/v1/chat/completions"]
+    assert seen[0].headers["authorization"] == f"Bearer {bk}"
+    assert ak.encode() not in seen[0].content and ok.encode() not in seen[0].content
+
+    seen, m.embed_client.TRANSPORT = _capture({"content": [{"type": "text", "text": "ok"}]})
+    monkeypatch.setenv("ANTHROPIC_API_KEY", ak)
+    monkeypatch.setenv("OPENAI_API_KEY", ok)
+    m.llm.create(cfg).chat("s", msgs)
+    assert [r.url.host for r in seen] == ["api.anthropic.com"]
+    sent = b"".join(k.encode() + v.encode() for k, v in seen[0].headers.items()) + seen[0].content
+    assert ok.encode() not in sent and bk.encode() not in sent

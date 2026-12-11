@@ -63,18 +63,18 @@ def search(docs: list, question: str, top_k: int) -> list:
     fused = {}
     cosine = {}
     for doc, index, bm25 in docs:
-        mode = doc.manifest["embedding_mode"]
-        group = (mode, doc.config.get("query_task", ""))
-        if group not in queries:
-            queries[group] = embed_client.embed(
-                [question], mode, doc.config, doc.manifest, query=True
-            )[0]
-        q = queries[group]
         matrix = index.matrix
         if matrix is None:
             raise IndexLoadError(f"{doc.slug}: index is not ready")
         if matrix.shape[0] == 0:
             continue
+        mode = doc.manifest["embedding_mode"]
+        group = (mode, doc.manifest.get("embedding_model"), doc.config.get("query_task", ""))
+        if group not in queries:
+            queries[group] = embed_client.embed(
+                [question], mode, doc.config, doc.manifest, query=True
+            )[0]
+        q = queries[group]
         if matrix.shape[1] != q.shape[0]:
             raise IndexLoadError(
                 f"{doc.slug}: index dim {matrix.shape[1]} != query dim {q.shape[0]}"
