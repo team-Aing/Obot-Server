@@ -47,8 +47,17 @@ def upgrade() -> None:
             nullable=True,
             index=True,
         ),
-        sa.Column("created_at", sa.DateTime(), nullable=False),
-        sa.Column("expires_at", sa.DateTime(), nullable=False, index=True),
+        sa.Column(
+            "created_at",
+            sa.DateTime().with_variant(sa.dialects.mysql.DATETIME(fsp=6), "mysql"),  # type: ignore[attr-defined]
+            nullable=False,
+        ),
+        sa.Column(
+            "expires_at",
+            sa.DateTime().with_variant(sa.dialects.mysql.DATETIME(fsp=6), "mysql"),  # type: ignore[attr-defined]
+            nullable=False,
+            index=True,
+        ),
         mysql_charset="utf8mb4",
         mysql_collate="utf8mb4_0900_ai_ci",
     )
@@ -65,7 +74,11 @@ def upgrade() -> None:
         ),
         sa.Column("account", sa.String(255), nullable=False),
         sa.Column("repo_count", sa.Integer(), nullable=False, server_default="0"),
-        sa.Column("updated_at", sa.DateTime(), nullable=False),
+        sa.Column(
+            "updated_at",
+            sa.DateTime().with_variant(sa.dialects.mysql.DATETIME(fsp=6), "mysql"),  # type: ignore[attr-defined]
+            nullable=False,
+        ),
         mysql_charset="utf8mb4",
         mysql_collate="utf8mb4_0900_ai_ci",
     )

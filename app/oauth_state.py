@@ -8,7 +8,6 @@ destination URL and the linking user id (identity-link flow, AC5).
 import secrets
 from datetime import timedelta
 
-from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import hash_token
@@ -49,7 +48,8 @@ async def consume_state(db: AsyncSession, raw_state: str, provider: str) -> OAut
     if row.provider != provider:
         raise ApiError(400, "VALIDATION_ERROR", "유효하지 않은 state 파라미터예요")
     if row.expires_at <= utcnow():
-        await db.execute(delete(OAuthState).where(OAuthState.state_hash == row.state_hash))
+        await db.delete(row)
+        await db.flush()
         raise ApiError(400, "VALIDATION_ERROR", "state가 만료됐어요. 다시 로그인해 주세요")
     await db.delete(row)
     await db.flush()
