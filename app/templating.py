@@ -136,11 +136,25 @@ def _check_id_field(
     if id_field not in fields:
         errors.append(f"config.id_field: unknown field {id_field!r}")
         return
+    problem = _id_values_problem(id_field, records)
+    if problem:
+        errors.append(f"config.id_field: {id_field!r} has {problem} values")
+
+
+def _id_value(v) -> str:
+    """Record id as text; a MongoDB Extended JSON {"$oid": ...} becomes the bare id."""
+    if isinstance(v, dict) and list(v) == ["$oid"]:
+        v = v["$oid"]
+    return str(v)
+
+
+def _id_values_problem(id_field: str, records: list[dict]) -> str | None:
     values = [r.get(id_field) for r in records]
     if any(v is None for v in values):
-        errors.append(f"config.id_field: {id_field!r} has missing values")
-    elif len({str(v) for v in values}) != len(values):
-        errors.append(f"config.id_field: {id_field!r} has duplicate values")
+        return "missing"
+    if len({_id_value(v) for v in values}) != len(values):
+        return "duplicate"
+    return None
 
 
 def _check_config(c: ConfigSlots, fields: set, records: list[dict], errors: list[str]) -> None:
@@ -271,7 +285,12 @@ def assign_ids(records: list[dict], id_field: str | None) -> list[dict]:
     # every index path passes here, default slots included, so the check lives here
     if id_field != "_id" and any("_id" in r for r in records):
         raise ValueError('records already have "_id"; set config.id_field to "_id"')
-    return [{**r, "_id": str(r[id_field]) if id_field else str(i)} for i, r in enumerate(records)]
+    problem = id_field and _id_values_problem(id_field, records)
+    if problem:
+        raise ValueError(f"config.id_field: {id_field!r} has {problem} values")
+    return [
+        {**r, "_id": _id_value(r[id_field]) if id_field else str(i)} for i, r in enumerate(records)
+    ]
 
 
 _ENV = Environment(

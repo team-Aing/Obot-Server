@@ -305,6 +305,25 @@ def test_user_id_field_is_used_as_record_id():
         t.assign_ids(records, "name")
 
 
+@pytest.mark.parametrize(
+    ("records", "problem"),
+    [
+        ([{"_id": "x", "n": "a"}, {"n": "b"}], "missing"),
+        ([{"_id": "x", "n": "a"}, {"_id": "x", "n": "b"}], "duplicate"),
+        ([{"_id": {"$oid": "x"}, "n": "a"}, {"_id": "x", "n": "b"}], "duplicate"),
+    ],
+)
+def test_bad_user_ids_fail_index_build(records, problem):
+    with pytest.raises(ValueError, match=f"has {problem} values"):
+        t.prepare_index(records, t.default_slots(records, "f.json"))
+
+
+def test_mongodb_oid_is_unwrapped():
+    records = [{"_id": {"$oid": "65ab"}, "n": "a"}]
+    recs, _ = t.prepare_index(records, t.default_slots(records, "f.json"))
+    assert recs[0]["_id"] == "65ab"
+
+
 def test_duplicate_user_id_is_a_validation_error():
     records = [{"_id": "x", "name": "a"}, {"_id": "x", "name": "b"}]
     d = t.default_slots(records, "f.json")
