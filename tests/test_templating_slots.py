@@ -290,3 +290,11 @@ def test_record_strategy_rejects_records_over_max_chars():
     ]
     d.chunking.strategy = "field_group"
     assert t.validate_slots(d, records) == []
+
+
+def test_user_field_named_id_is_reserved():
+    records = [{"_id": "x", "name": "a"}]
+    with pytest.raises(ValueError, match="field _id is reserved"):
+        t.assign_ids(records, None)
+    with pytest.raises(ValueError, match="field _id is reserved"):
+        t.prepare_index(records, t.default_slots(records, "f.json"))

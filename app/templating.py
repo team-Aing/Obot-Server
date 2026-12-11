@@ -243,6 +243,9 @@ def default_slots(records: list[dict], filename: str) -> DocSlots:
 
 
 def assign_ids(records: list[dict], id_field: str | None) -> list[dict]:
+    # every index path passes here, default slots included, so the check lives here
+    if any("_id" in r for r in records):
+        raise ValueError("field _id is reserved")
     return [{**r, "_id": str(r[id_field]) if id_field else str(i)} for i, r in enumerate(records)]
 
 
