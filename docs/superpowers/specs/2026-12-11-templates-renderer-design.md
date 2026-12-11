@@ -194,7 +194,8 @@ Ported from `lkw-k/Obot@af1fa3a` where noted. Targets Python ≥ 3.10* and any F
   whether OBot issues the same value as `OBOT_EMBED_KEY`; either answer leaves the code as is.
 - `obot_base_url`: a `render_document` parameter written into `config.json`. Wiring it to a
   server setting is PR-pipeline work; the production URL itself is still unknown and must
-  be set before release. `OBOT_EMBED_BASE_URL` overrides it for embeddings.
+  be set before release. `OBOT_EMBED_BASE_URL` overrides it for embeddings: an OpenAI-style
+  base including `/embed/v1` (`/embeddings` is appended).
 - `content_hash` (manifest): SHA-256 of the `chunks.jsonl` bytes, computed by the writer,
   not passed in. A slot change that alters chunks therefore invalidates the user-mode cache.
 - `user`-mode manifest: `embedding_model` and `dim` are `null`, `shards: []`. The cache file

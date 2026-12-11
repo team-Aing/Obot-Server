@@ -248,9 +248,10 @@ def test_query_prefix_obot_only(tmp_path, monkeypatch):
     req, body = calls[1]
     assert body == {"model": "mine", "input": ["질문"]}
     assert str(req.url) == "https://embed.test/v1/embeddings"
-    monkeypatch.setenv("OBOT_EMBED_BASE_URL", "https://over.test/x")
+    # used as-is like EMBED_BASE_URL (OpenAI-style base incl. /embed/v1); /embeddings appended
+    monkeypatch.setenv("OBOT_EMBED_BASE_URL", "https://over.test/embed/v1")
     m.embed_client.embed(["a"], "obot", doc.config, doc.manifest)
-    assert str(calls[2][0].url) == "https://over.test/x/embeddings"
+    assert str(calls[2][0].url) == "https://over.test/embed/v1/embeddings"
     assert calls[2][1]["input"] == ["a"]
 
 

@@ -783,7 +783,7 @@ Auth on chat endpoints is decided by the user's service.
 | Var | Required | Notes |
 |---|:-:|---|
 | `OBOT_EMBED_KEY` | when `obot` mode | Per-RAG key `obk_live_...`, filled in by the summary step |
-| `OBOT_EMBED_BASE_URL` | optional | OBot embedding API base URL; the generated code defaults to OBot's production URL |
+| `OBOT_EMBED_BASE_URL` | optional | OBot embedding API base URL including `/embed/v1` (OpenAI-style base; `/embeddings` is appended); the generated code defaults to OBot's production URL |
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OBOT_LLM_KEY` | one of | Answer LLM. Claude/GPT keys are never sent to OBot. |
 | `OBOT_LLM_MODEL` | optional | Model name |
 | `EMBED_BASE_URL` | when `user` mode | Any OpenAI-compatible embeddings endpoint (e.g. `https://api.openai.com/v1`) |
