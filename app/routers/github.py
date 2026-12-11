@@ -1,6 +1,7 @@
 """GitHub repo/branch listing and app setup (spec F-06, §7.3 endpoints 11, 12, 41)."""
 
 import asyncio
+import re
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import RedirectResponse
@@ -17,6 +18,9 @@ from app.github_port import GitHubPort, get_github
 from app.models import GithubInstallation, Rag, User, utcnow
 
 router = APIRouter()
+
+# Rejects //host and \host open-redirect bypasses; auth.py uses the same base pattern
+_NEXT_RE = re.compile(r"^/(?![/\\]).*")
 
 
 def get_app_client() -> GitHubAppClient:
@@ -44,7 +48,13 @@ async def list_repos(
         }
 
     if not user.github_access_token_enc:
-        return {"repos": [], "install_url": install_url}
+        # GitHub identity linked but token missing (revoked/expired) — prompt re-auth
+        return {
+            "repos": [],
+            "github_connected": False,
+            "connect_url": "/auth/github/login",
+            "install_url": install_url,
+        }
 
     user_token = keys.decrypt_value(user.github_access_token_enc)
 
@@ -95,7 +105,7 @@ async def list_repos(
     async def _safe_find_fastapi(r: dict) -> str | None:
         try:
             return await gh.find_fastapi_app(r["full_name"], r.get("default_branch", "main"))
-        except Exception:
+        except ApiError:
             return None
 
     fastapi_apps = await asyncio.gather(*[_safe_find_fastapi(r) for r in paged])
@@ -173,6 +183,6 @@ async def github_app_setup(
             await db.rollback()
 
     redirect_to = "/"
-    if next_url and next_url.startswith("/") and not next_url.startswith("//"):
+    if next_url and _NEXT_RE.match(next_url):
         redirect_to = next_url
     return RedirectResponse(redirect_to, status_code=302)

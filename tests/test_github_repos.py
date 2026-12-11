@@ -44,24 +44,30 @@ class _FakeApp:
         return ["main", "dev"]
 
 
+_DEFAULT_REPO = RepoInfo(id=42, full_name="acme/shop-api", private=True, can_push=True)
+_NO_REPO = object()  # sentinel: explicitly "return None from get_repo"
+
+
 class _FakePort:
     """Fake GitHubPort — no network."""
 
     def __init__(
         self,
         *,
-        repo: RepoInfo | None = None,
+        repo: RepoInfo | object | None = _DEFAULT_REPO,
         branches: list[str] | None = None,
         fastapi_app: str | None = None,
     ):
-        self._repo = repo or RepoInfo(id=42, full_name="acme/shop-api", private=True, can_push=True)
+        self._repo = repo  # _NO_REPO → always None; RepoInfo → match by full_name
         self._branches = branches if branches is not None else ["main", "dev"]
         self._fastapi_app = fastapi_app
 
     async def get_repo(self, full_name: str) -> RepoInfo | None:
-        if self._repo and self._repo.full_name == full_name:
-            return self._repo
-        return None
+        if self._repo is _NO_REPO or self._repo is None:
+            return None
+        repo = self._repo
+        assert isinstance(repo, RepoInfo)
+        return repo if repo.full_name == full_name else None
 
     async def branch_exists(self, full_name: str, branch: str) -> bool:
         return True
@@ -136,7 +142,7 @@ async def test_list_repos_no_github_identity(app, db, client):
 
 
 async def test_list_repos_no_token(app, db, client):
-    """GitHub user but no stored token → repos: [], install_url."""
+    """GitHub id set but token missing (revoked/expired) → github_connected: false."""
     user = User(
         user_id=new_id("u_"),
         github_id=99002,
@@ -152,8 +158,9 @@ async def test_list_repos_no_token(app, db, client):
     assert r.status_code == 200
     data = r.json()
     assert data["repos"] == []
+    assert data["github_connected"] is False
+    assert "connect_url" in data
     assert "install_url" in data
-    assert "github_connected" not in data
 
 
 async def test_list_repos_no_installations(app, db, client):
@@ -286,7 +293,7 @@ async def test_list_branches_returns_branches(app, db, client):
 async def test_list_branches_no_access_returns_403(app, db, client):
     """Repo not accessible → 403."""
     user = await make_user(db)
-    _override_deps(app, _FakeApp(), _FakePort(repo=None))
+    _override_deps(app, _FakeApp(), _FakePort(repo=_NO_REPO))
     si = await sign_in(db, client, user)
 
     r = await si.client.get("/github/repos/acme/private-repo/branches")
@@ -379,6 +386,38 @@ async def test_app_setup_ignores_external_next(setup_app, db, client):
     r = await si.client.get(
         "/github/app/setup", params={"next": "//evil.com/steal"}, follow_redirects=False
     )
+    assert r.status_code == 302
+    assert r.headers["location"] == "/"
+
+
+async def test_app_setup_backslash_next_ignored(setup_app, db, client):
+    """`next` with backslash (browser-normalized open-redirect) → redirect to /."""
+    app, _ = setup_app
+    user = await make_user(db)
+    si = await sign_in(db, client, user)
+
+    r = await si.client.get(
+        "/github/app/setup", params={"next": "/\\evil.com"}, follow_redirects=False
+    )
+    assert r.status_code == 302
+    assert r.headers["location"] == "/"
+
+
+async def test_app_setup_no_token_still_redirects(setup_app, db, client):
+    """DataGSM-only user (no GitHub token) still gets the 302 redirect."""
+    app, _ = setup_app
+    user = User(
+        user_id=new_id("u_"),
+        github_id=None,
+        datagsm_id="dgsm_002",
+        name="Dave",
+        github_access_token_enc=None,
+    )
+    db.add(user)
+    await db.commit()
+    si = await sign_in(db, client, user)
+
+    r = await si.client.get("/github/app/setup", follow_redirects=False)
     assert r.status_code == 302
     assert r.headers["location"] == "/"
 
