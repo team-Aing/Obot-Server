@@ -46,7 +46,12 @@ def _text(v):
     return v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
 
 
-def _authorize(action, *_):
+_DENIED_FUNCTIONS = {"zeroblob", "randomblob", "printf", "format", "load_extension"}
+
+
+def _authorize(action, _arg1=None, name=None, *_):
+    if action == sqlite3.SQLITE_FUNCTION and str(name).lower() in _DENIED_FUNCTIONS:
+        return sqlite3.SQLITE_DENY  # memory blowups / extension loading
     return sqlite3.SQLITE_OK if action in _ALLOWED else sqlite3.SQLITE_DENY
 
 
@@ -87,15 +92,15 @@ class Database:
 
     def run(self, sql: str) -> list:
         sql = sql.strip().removesuffix(";").strip()
-        deadline = time.monotonic() + TIMEOUT_S
         with self._lock:
+            deadline = time.monotonic() + TIMEOUT_S
             try:
                 self._conn.set_progress_handler(lambda: time.monotonic() > deadline, 10000)
                 # Own lines so a trailing comment cannot swallow ") LIMIT"; fetchmany
                 # because an unclosed /* still can.
                 cur = self._conn.execute(f"SELECT * FROM (\n{sql}\n) LIMIT {MAX_ROWS}")  # noqa: S608
                 return [dict(r) for r in cur.fetchmany(MAX_ROWS)]
-            except sqlite3.Error as e:
+            except (sqlite3.Error, sqlite3.Warning) as e:  # 3.10 raises Warning on multi-statements
                 raise SQLError(str(e)) from e
             finally:
                 self._conn.set_progress_handler(None, 0)
@@ -106,6 +111,9 @@ class Database:
             lines = [f"Table: {_q(table)}", "Columns:"]
             lines += [f"- {_q(c)} {t}" for c, t in cols]
             samples = self.run(f"SELECT * FROM {_q(table)} LIMIT {SAMPLE_ROWS}")  # noqa: S608
+            samples = [
+                {k: v[:200] if isinstance(v, str) else v for k, v in r.items()} for r in samples
+            ]
             lines.append("Sample rows: " + json.dumps(samples, ensure_ascii=False))
             parts.append("\n".join(lines))
         return "\n\n".join(parts)

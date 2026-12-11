@@ -52,6 +52,20 @@ def test_denied_statements(tmp_path):
     assert db.run('SELECT name FROM "t"') == [{"name": "x"}]
 
 
+def test_multi_statement_payload_and_denied_functions(tmp_path):
+    m, db = _db(tmp_path, {"d": ("d.json", NUM)})
+    for sql in ("SELECT 1) ; SELECT (1", "SELECT zeroblob(10)", "SELECT PRINTF('%d', 1)"):
+        with pytest.raises(m.sql_agent.SQLError):
+            db.run(sql)
+    assert db.run('SELECT count(*) AS n, max(price) AS x FROM "d"') == [{"n": 3, "x": 12000.0}]
+
+
+def test_describe_truncates_samples(tmp_path):
+    m, db = _db(tmp_path, {"d": ("d.json", [{"id": "a", "name": "x" * 500}])})
+    text = db.describe()
+    assert "x" * 200 in text and "x" * 201 not in text
+
+
 def test_row_cap(tmp_path):
     rows = [{"id": str(i), "name": "n"} for i in range(250)]
     m, db = _db(tmp_path, {"d": ("d.json", rows)})
