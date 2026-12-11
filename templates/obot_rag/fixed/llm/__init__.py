@@ -8,7 +8,9 @@ import httpx
 from .. import embed_client
 
 JSON_INSTRUCTION = "Reply with a single JSON object only, without any other text."
-MAX_TOKENS = 1024  # caps answer cost per call, shared by every provider
+MAX_TOKENS = 1024  # caps answer cost per call (Anthropic, OBot)
+# OpenAI reasoning models count reasoning tokens here too, so they need headroom
+OPENAI_MAX_COMPLETION_TOKENS = 4096
 
 
 class LLMError(Exception):

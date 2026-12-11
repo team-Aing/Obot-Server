@@ -2,14 +2,23 @@
 
 import os
 
-from . import JSON_INSTRUCTION, MAX_TOKENS, LLMError, post_json, strip_code_fence
+from . import (
+    JSON_INSTRUCTION,
+    OPENAI_MAX_COMPLETION_TOKENS,
+    LLMError,
+    post_json,
+    strip_code_fence,
+)
 
 
-def chat_completion(provider, url, key, model, system, messages, json_mode) -> str:
+def chat_completion(
+    provider, url, key, model, system, messages, json_mode, token_param, max_tokens
+) -> str:
+    """token_param names the output cap: OpenAI wants max_completion_tokens, vLLM max_tokens."""
     payload = {
         "model": model,
         "messages": [{"role": "system", "content": system}, *messages],
-        "max_tokens": MAX_TOKENS,
+        token_param: max_tokens,
     }
     if json_mode:
         payload["messages"][0]["content"] = f"{system}\n\n{JSON_INSTRUCTION}"
@@ -36,4 +45,6 @@ class OpenAIClient:
             system,
             messages,
             json_mode,
+            "max_completion_tokens",
+            OPENAI_MAX_COMPLETION_TOKENS,
         )

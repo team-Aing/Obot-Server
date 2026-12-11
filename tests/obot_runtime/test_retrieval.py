@@ -221,7 +221,7 @@ def test_adapter_requests(tmp_path, monkeypatch):
     assert r.headers["authorization"] == f"Bearer {KEY}"
     body = json.loads(r.content)
     assert body["model"] == "gpt-5-mini" and body["response_format"] == {"type": "json_object"}
-    assert body["max_tokens"] == 1024
+    assert body["max_completion_tokens"] == 4096 and "max_tokens" not in body
     assert body["messages"][0]["role"] == "system" and body["messages"][1:] == msgs
     monkeypatch.delenv("OPENAI_API_KEY")
 
@@ -232,7 +232,7 @@ def test_adapter_requests(tmp_path, monkeypatch):
     assert str(seen[0].url) == "https://obot.test/llm/v1/chat/completions"
     body = json.loads(seen[0].content)
     assert body["model"] == "custom-model" and "response_format" not in body
-    assert body["max_tokens"] == 1024
+    assert body["max_tokens"] == 1024 and "max_completion_tokens" not in body
 
     _, m.embed_client.TRANSPORT = _capture({"error": KEY}, status=500)
     with pytest.raises(m.llm.LLMError) as e:

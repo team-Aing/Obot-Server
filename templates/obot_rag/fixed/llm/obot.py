@@ -2,6 +2,7 @@
 
 import os
 
+from . import MAX_TOKENS
 from .openai import chat_completion
 
 
@@ -13,5 +14,13 @@ class OBotClient:
 
     def chat(self, system: str, messages: list, json_mode: bool = False) -> str:
         return chat_completion(
-            "obot", self.url, self.api_key, self.model, system, messages, json_mode
+            "obot",
+            self.url,
+            self.api_key,
+            self.model,
+            system,
+            messages,
+            json_mode,
+            "max_tokens",
+            MAX_TOKENS,
         )
