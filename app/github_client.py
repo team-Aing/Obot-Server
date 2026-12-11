@@ -128,6 +128,18 @@ class GitHubAppClient:
             return base64.b64decode(data["content"]).decode("utf-8", errors="replace")
         return data.get("content", "")
 
+    async def list_branches(self, full_name: str, token: str) -> list[str]:
+        owner, repo = full_name.split("/", 1)
+        async with httpx.AsyncClient() as client:
+            r = await client.get(
+                f"{_GH_API}/repos/{_encode(owner)}/{_encode(repo)}/branches",
+                headers=_auth(token),
+                params={"per_page": 100},
+            )
+        if r.status_code != 200:
+            raise ApiError(502, "GITHUB_ERROR", "GitHub 브랜치 목록을 가져오지 못했어요")
+        return [b["name"] for b in r.json()]
+
     async def get_contents(self, full_name: str, path: str, ref: str, token: str) -> list[dict]:
         owner, repo = full_name.split("/", 1)
         async with httpx.AsyncClient() as client:
