@@ -1,0 +1,15 @@
+{
+  "id_field": {{ c.id_field|tojson }},
+  "text_fields": {{ c.text_fields|tojson }},
+  "numeric_fields": {{ c.numeric_fields|tojson }},
+  "filter_fields": {{ c.filter_fields|tojson }},
+  "display_fields": {{ c.display_fields|tojson }},
+  "doc_summary": {{ c.doc_summary|tojson }},
+  "default_top_k": {{ c.default_top_k|tojson }},
+  "query_task": {{ c.query_task|tojson }},
+  "slug": {{ slug|tojson }},
+  "document": {{ filename|tojson }},
+  "obot_template_version": {{ template_version|tojson }},
+  "config_source": {{ config_source|tojson }},
+  "obot_base_url": {{ obot_base_url|tojson }}
+}
