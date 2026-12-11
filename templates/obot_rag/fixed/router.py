@@ -25,9 +25,10 @@ for _bot in BOTS.values():
         )
 INDEXES = {slug: store.open_index(doc) for slug, doc in DOCS.items()}
 BM25S = {slug: BM25([c["text"] for c in doc.chunks]) for slug, doc in DOCS.items()}
-
-_dbs = {}
-_db_lock = threading.Lock()
+DBS = {("rag", slug): sql_agent.Database([doc]) for slug, doc in DOCS.items()}
+DBS.update(
+    {("bot", s): sql_agent.Database([DOCS[d] for d in b.documents]) for s, b in BOTS.items()}
+)
 _retry_lock = threading.Lock()
 
 router = APIRouter()
@@ -42,13 +43,6 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=1000)
     history: list[Turn] = Field(default_factory=list, max_length=20)
     top_k: int | None = Field(default=None, ge=1, le=20)
-
-
-def _db(key: tuple, docs: list) -> sql_agent.Database:
-    with _db_lock:
-        if key not in _dbs:
-            _dbs[key] = sql_agent.Database(docs)
-        return _dbs[key]
 
 
 def _require_ready(docs: list) -> None:
@@ -74,7 +68,7 @@ def _chat(key: tuple, docs: list, system: str, req: ChatRequest) -> dict:
     history = [t.model_dump() for t in req.history]
     try:
         if query_router.route(model, req.message, docs) == "aggregate":
-            result = sql_agent.query(model, req.message, _db(key, docs))
+            result = sql_agent.query(model, req.message, DBS[key])
             if result is not None:
                 sql, rows = result
                 text = generator.sql_answer(model, system, req.message, sql, rows, history)

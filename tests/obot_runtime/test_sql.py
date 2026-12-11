@@ -1,5 +1,6 @@
 import importlib
 import json
+import sqlite3
 
 import pytest
 
@@ -163,3 +164,20 @@ def test_query_retry_then_none(tmp_path):
     llm = FakeLLM("```json\n" + bad + "\n```", good)
     assert m.sql_agent.query(llm, "q", db) == ('SELECT COUNT(*) AS n FROM "d"', [{"n": 3}])
     assert m.sql_agent.query(FakeLLM("nope", '{"sql": 5}'), "q", db) is None
+
+
+def test_amplifying_functions_denied_and_length_limited(tmp_path):
+    rows = [{"id": str(i), "name": "n"} for i in range(50)]
+    m, db = _db(tmp_path, {"d": ("d.json", rows)})
+    for sql in (
+        "SELECT replace(replace(name, 'n', name || name), 'n', name || name) FROM \"d\"",
+        'SELECT group_concat(a.name) FROM "d" a, "d" b, "d" c',
+        'SELECT hex(name) FROM "d"',
+        "SELECT string_agg(name, ',') FROM \"d\"",
+    ):
+        with pytest.raises(m.sql_agent.SQLError):
+            db.run(sql)
+    agg = 'SELECT count(*) AS n, min(id) AS lo, max(length(name)) AS w FROM "d"'
+    assert db.run(agg) == [{"n": 50, "lo": "0", "w": 1}]
+    if hasattr(db._conn, "getlimit"):  # Python >= 3.11
+        assert db._conn.getlimit(sqlite3.SQLITE_LIMIT_LENGTH) == 1_000_000

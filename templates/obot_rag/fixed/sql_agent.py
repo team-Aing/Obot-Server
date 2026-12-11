@@ -11,6 +11,7 @@ from .llm import strip_code_fence
 MAX_ROWS = 100
 SAMPLE_ROWS = 3
 TIMEOUT_S = 5.0
+MAX_LENGTH = 1_000_000  # largest string/blob a query may build (Python >= 3.11 only)
 _ALLOWED = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION}
 
 SYSTEM_PROMPT = (
@@ -46,7 +47,17 @@ def _text(v):
     return v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
 
 
-_DENIED_FUNCTIONS = {"zeroblob", "randomblob", "printf", "format", "load_extension"}
+_DENIED_FUNCTIONS = {
+    "zeroblob",
+    "randomblob",
+    "printf",
+    "format",
+    "replace",
+    "group_concat",
+    "string_agg",
+    "hex",
+    "load_extension",
+}
 
 
 def _authorize(action, _arg1=None, name=None, *_):
@@ -66,6 +77,8 @@ class Database:
         # Lock down only after loading: the loader itself needs CREATE/INSERT.
         self._conn.execute("PRAGMA query_only = ON")
         self._conn.set_authorizer(_authorize)
+        if hasattr(self._conn, "setlimit"):
+            self._conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_LENGTH)
 
     def _load(self, doc) -> None:
         cfg = doc.config

@@ -327,3 +327,10 @@ def test_import_raises_on_obot_manifest_mismatch(tmp_path):
     m = import_fresh(tmp_path)
     with pytest.raises(m.loader.IndexLoadError, match="sha256 mismatch"):
         importlib.import_module("obot_rag.router")
+
+
+def test_sql_databases_built_at_import(tmp_path, monkeypatch):
+    _keys(monkeypatch)
+    _, router = _serve(tmp_path, Fake(), docs=TWO, bots=BOTS)
+    assert set(router.DBS) == {("rag", "products"), ("rag", "stores"), ("bot", "helper")}
+    assert router.DBS[("bot", "helper")].run('SELECT count(*) AS n FROM "stores"') == [{"n": 2}]
