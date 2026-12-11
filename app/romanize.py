@@ -7,6 +7,7 @@ if users report odd branch names.
 """
 
 import re
+import unicodedata
 
 _BASE, _LAST = 0xAC00, 0xD7A3
 _INITIAL = "g kk n d tt r m b pp s ss _ j jj ch k t p h".split()  # _ = silent ㅇ
@@ -70,7 +71,8 @@ def _join(final: int, initial: int) -> tuple[str, str]:
 
 def romanize(text: str) -> str:
     out: list[str] = []
-    chars = list(text)
+    # NFC: macOS filenames arrive decomposed (NFD jamo), which would romanize to nothing
+    chars = list(unicodedata.normalize("NFC", text))
     pending_initial: str | None = None  # initial decided by the previous syllable's 받침
     for i, ch in enumerate(chars):
         if not _BASE <= ord(ch) <= _LAST:

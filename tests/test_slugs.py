@@ -36,3 +36,26 @@ def test_next_free():
     assert next_free("products", set()) == "products"
     assert next_free("products", {"products"}) == "products-2"
     assert next_free("products", {"products", "products-2", "products-3"}) == "products-4"
+
+
+def test_nfd_input_romanizes_like_nfc():
+    import unicodedata
+
+    assert slugify(unicodedata.normalize("NFD", "상품목록.csv")) == "sangpummongnok-csv"
+
+
+def test_next_free_stays_within_column_length():
+    base = "a" * 100
+    out = next_free(base, {base})
+    assert len(out) <= 100 and out.endswith("-2") and SLUG_RE.match(out)
+    hyphenated = "-".join(["word"] * 25)[:100].rstrip("-")
+    out = next_free(hyphenated, {hyphenated})
+    assert len(out) <= 100 and SLUG_RE.match(out)
+
+
+def test_truncate_cuts_at_hyphen():
+    from app.slugs import truncate
+
+    assert truncate("sangpum-annae-jeongbo", 14) == "sangpum-annae"
+    assert truncate("short", 10) == "short"
+    assert truncate("abcdef", 3) == "abc"

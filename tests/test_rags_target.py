@@ -172,6 +172,15 @@ async def test_concurrent_claim_caught_by_unique_constraint(db, sessionmaker, us
         ({"base_branch": "obot/same", "head_branch": "obot/same"}, 400),
         ({"base_branch": "nope"}, 400),  # base branch missing
         ({"repo": "not a repo"}, 400),
+        ({"repo": "acme/.."}, 400),
+        ({"repo": "acme/."}, 400),
+        ({"base_branch": "../etc"}, 400),
+        ({"base_branch": "a..b"}, 400),
+        ({"base_branch": "-x"}, 400),
+        ({"base_branch": "has space"}, 400),
+        ({"base_branch": "x.lock"}, 400),
+        ({"base_branch": "x/"}, 400),
+        ({"base_branch": "a?b"}, 400),
         ({"api_key": "x"}, 400),
     ],
 )
@@ -260,3 +269,55 @@ async def test_without_github_integration_is_502(db, user_client):
     res = await _put(user_client.client, rag.rag_id)
     assert res.status_code == 502
     assert res.json()["error"]["code"] == "GITHUB_ERROR"
+
+
+async def test_long_korean_name_gives_a_valid_bounded_branch(db, user_client, gh):
+    import re
+
+    rag = await _rag(db, user_client.user, name="상품안내" * 25)  # 100 syllables
+    res = await _put(user_client.client, rag.rag_id)
+    head = res.json()["head_branch"]
+    assert len(head) <= 255
+    assert re.match(r"^obot/[a-z0-9]+(-[a-z0-9]+)*$", head)
+
+
+async def test_checks_run_before_github_is_needed(db, client, user_client):
+    # no GitHub override: 404 / 403 must still win over 502 (port contract)
+    rag = await _rag(db, user_client.user)
+    other = await sign_in(db, client, await make_user(db, login="mallory"))
+    assert (await _put(other.client, rag.rag_id)).status_code == 404
+
+    dg = User(user_id=new_id("u_"), datagsm_id="dg-9", name="학생")
+    db.add(dg)
+    await db.flush()
+    signed = await sign_in(db, client, dg)
+    assert (await _put(signed.client, (await _rag(db, dg)).rag_id)).status_code == 403
+
+
+async def test_bot_clash_rolls_back_document_renames(db, user_client, gh):
+    gh.dirs[("acme/shop-api", "obot_rag/data")] = ["products"]
+    gh.dirs[("acme/shop-api", "obot_rag/bots")] = ["shopping.md"]
+    rag = await _rag(db, user_client.user)
+    db.add(
+        Document(
+            doc_id=new_id("doc_"),
+            rag_id=rag.rag_id,
+            name="p",
+            slug="products",
+            filename="products.csv",
+            format="csv",
+        )
+    )
+    db.add(
+        Bot(
+            bot_id=new_id("bot_"),
+            user_id=user_client.user.user_id,
+            rag_id=rag.rag_id,
+            name="b",
+            slug="shopping",
+        )
+    )
+    await db.commit()
+    assert (await _put(user_client.client, rag.rag_id)).status_code == 409
+    db.expire_all()
+    assert set((await db.execute(select(Document.slug))).scalars()) == {"products"}

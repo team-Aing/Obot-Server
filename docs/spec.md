@@ -234,7 +234,7 @@ Static content served by the web client. Server: no work beyond auth endpoints.
 - FastAPI detection: find the file that instantiates `FastAPI()` (e.g. `app/main.py`). `null` if not found.
 - `GET /github/repos/{owner}/{repo}/branches` lists branches.
 - `PUT /rags/{id}/target` saves `repo`, `base_branch`, `head_branch` (default `obot/{romanized-name}`), `auto_router`.
-  - Draft only (else 400). The RAG needs a name first (F-05) unless `head_branch` is given. `head_branch` must match `obot/{slug}` and never equal `base_branch`; `base_branch` must exist (else 400). A repo the GitHub App cannot reach is treated like no write permission (403).
+  - Draft only (else 400). The RAG needs a name first (F-05) unless `head_branch` is given. `head_branch` must match `obot/{slug}` and never equal `base_branch`; `base_branch` must be a valid git ref name and exist (else 400). The default branch slug is cut to 200 characters at a hyphen; if the name romanizes to nothing it falls back to `obot/{rag-id}`. A repo the GitHub App cannot reach is treated like no write permission (403).
   - If `fastapi_app` is `null`, force `auto_router=false` (PR contains only `obot_rag/` + dependencies; user adds the 2 lines manually).
   - No write permission → 403.
   - **One RAG per repo:** if any other OBot RAG (from any user) already targets this repo → `409 CONFLICT` (checked after the 403 write-permission check). If it is the user's own RAG, they add documents to it instead; a second OBot user in the same repo is not supported in MVP. The generated code reads a single `OBOT_EMBED_KEY` / `EMBED_*` set, so two RAGs in one repo cannot both work (§9.3). The error does not reveal the other RAG's owner or name. **Hold:** a RAG holds its repo from the moment its target is saved, in any status, keyed by the GitHub repo id (`rags.target_repo_id`, unique; survives renames and case changes). The hold is released by saving a different target (draft only), deleting the draft RAG, or deleting the account. A merged RAG keeps its repo.
@@ -912,6 +912,8 @@ Two backend developers work in parallel. Endpoint ownership follows the Notion A
 | PR job interface: `enqueue_pr(rag_id, type, ...)` → `pr_id`, and job state writes to `PullRequest` | Task 1 → Task 2 | `GET /pull-requests/{id}` and webhook status sync |
 | Key lookup by hash (`verify_embed_key`) | Task 1 → Task 2 | Key copy endpoint |
 | `env_text` builder rules (§9.3) | Task 1 → Task 2 | Summary endpoint |
+| `GitHubPort` (`app/github_port.py`): `get_repo`, `branch_exists`, `find_fastapi_app`, `list_dir`; contract in its docstring | Task 2 implements → Task 1 uses | `PUT /rags/{id}/target`, PR job |
+| `app.slugs.slugify` (RR romanization) and `keys.lock_rag` | Task 1 → Task 2 | `PATCH /rags/{id}` `suggested_branch` must use `slugify`; every write to a RAG's documents/bots/target/keys takes `lock_rag` first |
 
 ### Order
 
