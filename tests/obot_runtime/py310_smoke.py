@@ -108,6 +108,7 @@ def check_sql_denials(router_module) -> None:
 
 
 def main() -> None:
+    assert sys.version_info[:2] == (3, 10), f"expected Python 3.10, got {sys.version}"
     client, router_module = load_app(sys.argv[1])
     check_health(client)
     check_doc_chat(client)
