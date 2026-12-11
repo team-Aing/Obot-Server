@@ -1,0 +1,64 @@
+"""OpenAI-compatible embeddings client. Error messages never contain key values."""
+
+import os
+
+import httpx
+import numpy as np
+
+TRANSPORT = None  # tests set an httpx.MockTransport
+
+
+class EmbeddingError(Exception):
+    pass
+
+
+def make_client(timeout: float = 30.0) -> httpx.Client:
+    return httpx.Client(timeout=timeout, transport=TRANSPORT)
+
+
+def _settings(mode: str, config: dict, manifest: dict) -> tuple:
+    if mode == "obot":
+        base = (
+            os.getenv("OBOT_EMBED_BASE_URL")
+            or str(config.get("obot_base_url", "")).rstrip("/") + "/embed/v1"
+        )
+        return base, "OBOT_EMBED_KEY", manifest.get("embedding_model")
+    return os.getenv("EMBED_BASE_URL"), "EMBED_API_KEY", os.getenv("EMBED_MODEL")
+
+
+def embedding_key_set(mode: str) -> bool:
+    return bool(os.getenv("OBOT_EMBED_KEY" if mode == "obot" else "EMBED_API_KEY"))
+
+
+def embed(texts: list, mode: str, config: dict, manifest: dict, query: bool = False) -> np.ndarray:
+    base, key_name, model = _settings(mode, config, manifest)
+    key = os.getenv(key_name)
+    if not key:
+        raise EmbeddingError(f"{key_name} not set")
+    if not base:
+        raise EmbeddingError("EMBED_BASE_URL not set")
+    if not model:
+        raise EmbeddingError("EMBED_MODEL not set")
+    if query and mode == "obot":
+        task = config.get("query_task", "")
+        texts = [f"Instruct: {task}\nQuery:{t}" for t in texts]
+    try:
+        with make_client() as client:
+            r = client.post(
+                base.rstrip("/") + "/embeddings",
+                json={"model": model, "input": texts},
+                headers={"Authorization": f"Bearer {key}"},
+            )
+        r.raise_for_status()
+        rows = sorted(r.json()["data"], key=lambda d: d["index"])
+        out = np.asarray([d["embedding"] for d in rows], dtype=np.float32)
+    except httpx.HTTPStatusError as e:
+        raise EmbeddingError(f"embedding request failed: HTTP {e.response.status_code}") from None
+    except httpx.HTTPError as e:
+        raise EmbeddingError(f"embedding request failed: {type(e).__name__}") from None
+    except (ValueError, KeyError, TypeError):
+        raise EmbeddingError("embedding response is malformed") from None
+    if out.ndim != 2 or len(out) != len(texts):
+        raise EmbeddingError("embedding response has the wrong shape")
+    norms = np.linalg.norm(out, axis=1, keepdims=True)
+    return out / np.where(norms == 0, 1, norms)
