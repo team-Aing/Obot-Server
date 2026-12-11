@@ -107,16 +107,3 @@ async def user_client(db: AsyncSession, client: httpx.AsyncClient) -> SignedIn:
 @pytest.fixture
 async def admin_client(db: AsyncSession, client: httpx.AsyncClient) -> SignedIn:
     return await sign_in(db, client, await make_user(db, login="root", role="admin"))
-
-
-@pytest.fixture(autouse=True)
-def _clean_obot_rag():
-    """Generated-package tests import `obot_rag` from tmp dirs; never leak it between tests."""
-    import sys
-
-    before = list(sys.path)
-    yield
-    from tests.obot_pkg import purge_obot_modules
-
-    purge_obot_modules()
-    sys.path[:] = before

@@ -126,8 +126,8 @@
 
 **Files:**
 - Create: `templates/obot_rag/fixed/{loader.py,embed_client.py,store.py}`
-- Create: `tests/obot_pkg.py` (test helper: build a package into `tmp_path` using Task 3 + fake vectors; purge `obot_rag*` from `sys.modules`, prepend `tmp_path` to `sys.path`, set transports, import)
-- Test: `tests/test_obot_runtime_store.py`
+- Create: `tests/obot_runtime/obot_pkg.py` (test helper: build a package into `tmp_path` using Task 3 + fake vectors; purge `obot_rag*` from `sys.modules`, prepend `tmp_path` to `sys.path`, set transports, import)
+- Test: `tests/obot_runtime/test_store.py`
 
 **Interfaces:**
 - Consumes: Task 3 renderer (helper only).
@@ -155,7 +155,7 @@
 
 **Files:**
 - Create: `templates/obot_rag/fixed/{retriever.py,generator.py}`, `templates/obot_rag/fixed/llm/{__init__.py,anthropic.py,openai.py,obot.py}`
-- Test: `tests/test_obot_runtime_retrieval.py`
+- Test: `tests/obot_runtime/test_retrieval.py`
 
 **Interfaces:**
 - Consumes: Task 4 `Doc`, `Index`, `embed`, `make_client`.
@@ -184,7 +184,7 @@
 
 **Files:**
 - Create: `templates/obot_rag/fixed/{query_router.py,sql_agent.py}`
-- Test: `tests/test_obot_runtime_sql.py`
+- Test: `tests/obot_runtime/test_sql.py`
 
 **Interfaces:**
 - Consumes: Task 4 `Doc`, Task 5 `llm`.
@@ -212,7 +212,7 @@
 **Files:**
 - Create: `templates/obot_rag/fixed/router.py`
 - Modify: `docs/spec.md` §12.0 (one row "Template runtime": index loads at router import; user mode embeds in background with 503 warming-up; bot aggregate = one SQLite table per document; manifest `content_hash` = sha256 of `chunks.jsonl`)
-- Test: `tests/test_obot_runtime_e2e.py`
+- Test: `tests/obot_runtime/test_e2e.py`
 
 **Interfaces:**
 - Consumes: Tasks 4–6.
@@ -221,7 +221,7 @@
   - Errors: unknown slug 404; index not ready 503 `"obot index is warming up"` (and `ensure_building`); missing LLM/embedding key 503; `LLMError`/`EmbeddingError` 502 `"answer LLM request failed"` / `"embedding request failed"`.
   - `GET /obot/health` → `{"status":"ok","embedding_key":bool,"llm":provider_name(),"rags":[...],"bots":[...]}`.
 
-- [ ] **Step 1: Write failing tests** (package built by `tests/obot_pkg.py`, mounted on `FastAPI()` via `TestClient`, fake embed + fake LLM transports):
+- [ ] **Step 1: Write failing tests** (package built by `tests/obot_runtime/obot_pkg.py`, mounted on `FastAPI()` via `TestClient`, fake embed + fake LLM transports):
   - `test_search_chat_returns_answer_and_sources` (`document` = filename, `record_id` present).
   - `test_aggregate_chat_uses_sql`: fake LLM routes aggregate and returns `{"sql": "SELECT MAX(\"price\") AS m FROM \"products\""}`; answer request contains the rows.
   - `test_sql_failure_falls_back_to_search`.

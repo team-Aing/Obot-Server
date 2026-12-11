@@ -6,7 +6,7 @@ import httpx
 import numpy as np
 import pytest
 
-from tests.obot_pkg import MODEL, build_package, import_fresh
+from tests.obot_runtime.obot_pkg import MODEL, build_package, import_fresh
 
 RECORDS = [{"id": f"r{i}", "name": f"이름 {i}", "n": i} for i in range(150)]
 DOCS = {"people": ("people.json", RECORDS), "pets": ("pets.json", RECORDS[:5])}

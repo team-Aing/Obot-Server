@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from tests.obot_pkg import build_package, import_fresh
+from tests.obot_runtime.obot_pkg import build_package, import_fresh
 
 
 class FakeLLM:
