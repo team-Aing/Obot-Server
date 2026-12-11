@@ -196,7 +196,8 @@ def test_unknown_slug_404(tmp_path, monkeypatch):
     "body",
     [
         {"message": ""},
-        {"message": "x" * 4001},
+        {"message": "x" * 1001},
+        {"message": "q", "history": [{"role": "user", "content": "h" * 1001}]},
         {"message": "q", "history": [{"role": "user", "content": "h"}] * 21},
         {"message": "q", "history": [{"role": "system", "content": "h"}]},
         {"message": "q", "top_k": 0},
@@ -207,6 +208,13 @@ def test_validation_422(tmp_path, monkeypatch, body):
     _keys(monkeypatch)
     client, _ = _serve(tmp_path, Fake())
     assert client.post("/obot/rag/products/chat", json=body).status_code == 422
+
+
+def test_message_and_history_content_exactly_1000_ok(tmp_path, monkeypatch):
+    _keys(monkeypatch)
+    client, _ = _serve(tmp_path, Fake())
+    body = {"message": "x" * 1000, "history": [{"role": "user", "content": "h" * 1000}]}
+    assert client.post("/obot/rag/products/chat", json=body).status_code == 200
 
 
 def test_missing_keys_503(tmp_path, monkeypatch):

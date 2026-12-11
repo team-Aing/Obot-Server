@@ -22,8 +22,7 @@ def strip_code_fence(text: str) -> str:
 
 def post_json(provider: str, url: str, headers: dict, payload: dict) -> dict:
     try:
-        with embed_client.make_client(60.0) as client:
-            r = client.post(url, json=payload, headers=headers)
+        r = embed_client.make_client(60.0).post(url, json=payload, headers=headers)
         r.raise_for_status()
         return r.json()
     except httpx.HTTPStatusError as e:

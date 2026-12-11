@@ -267,3 +267,13 @@ def test_http_error_hides_key(tmp_path, monkeypatch):
     with pytest.raises(m.embed_client.EmbeddingError) as e:
         m.embed_client.embed(["x"], "obot", doc.config, doc.manifest)
     assert KEY not in str(e.value)
+
+
+def test_http_client_reused(tmp_path):
+    build_package(tmp_path, DOCS)
+    m = import_fresh(tmp_path, counting_transport([]))
+    first = m.embed_client.make_client(60.0)
+    assert m.embed_client.make_client(60.0) is first
+    assert m.embed_client.make_client(30.0) is not first
+    m.embed_client.TRANSPORT = counting_transport([])
+    assert m.embed_client.make_client(60.0) is not first

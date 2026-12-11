@@ -1,6 +1,7 @@
 """OpenAI-compatible embeddings client. Error messages never contain key values."""
 
 import os
+import threading
 
 import httpx
 import numpy as np
@@ -16,8 +17,17 @@ class MissingEmbeddingConfig(EmbeddingError):
     """A required variable is unset; retrying cannot help until the service restarts."""
 
 
+_clients: dict = {}
+_clients_lock = threading.Lock()
+
+
 def make_client(timeout: float = 30.0) -> httpx.Client:
-    return httpx.Client(timeout=timeout, transport=TRANSPORT)
+    """Shared client per (timeout, transport); never close it per request."""
+    key = (timeout, id(TRANSPORT))  # the cached client keeps TRANSPORT alive, so the id is stable
+    with _clients_lock:
+        if key not in _clients:
+            _clients[key] = httpx.Client(timeout=timeout, transport=TRANSPORT)
+        return _clients[key]
 
 
 def _settings(mode: str, config: dict, manifest: dict) -> tuple:
@@ -47,12 +57,11 @@ def embed(texts: list, mode: str, config: dict, manifest: dict, query: bool = Fa
         task = config.get("query_task", "")
         texts = [f"Instruct: {task}\nQuery:{t}" for t in texts]
     try:
-        with make_client() as client:
-            r = client.post(
-                base.rstrip("/") + "/embeddings",
-                json={"model": model, "input": texts},
-                headers={"Authorization": f"Bearer {key}"},
-            )
+        r = make_client().post(
+            base.rstrip("/") + "/embeddings",
+            json={"model": model, "input": texts},
+            headers={"Authorization": f"Bearer {key}"},
+        )
         r.raise_for_status()
         rows = sorted(r.json()["data"], key=lambda d: d["index"])
         out = np.asarray([d["embedding"] for d in rows], dtype=np.float32)

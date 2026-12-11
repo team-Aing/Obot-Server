@@ -175,7 +175,7 @@ Ported from `lkw-k/Obot@af1fa3a` where noted. Targets Python ≥ 3.10* and any F
   order `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OBOT_LLM_KEY`*; model = `OBOT_LLM_MODEL`
   or per-adapter default (`claude-sonnet-5-5`, `gpt-5-mini`, `gemma-4-26b-a4b-it`)*.
 - `router.py` — `APIRouter`, sync `def` endpoints (threadpool). Request
-  `{message: 1–4000 chars, history: ≤ 20 × {role: user|assistant, content}, top_k?: 1–20}`*.
+  `{message: 1–1000 chars, history: ≤ 20 × {role: user|assistant, content: 1–1000 chars}, top_k?: 1–20}`*.
   Unknown slug → 404. Missing LLM/embedding key → 503; provider/network error → 502 with a
   key-free message*.
 - **Load timing (§9.1 "at startup", without lifespan wiring)***: the index loads when the
