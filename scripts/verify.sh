@@ -49,7 +49,8 @@ check_lint() {
 
 check_tests() {
     # exit 5 = no tests collected yet (empty project); anything else non-zero fails
-    uv run pytest -q
+    # PYTHONUTF8=1: needed on Windows where locale is not UTF-8 (CI runs Linux, no issue there)
+    PYTHONUTF8=1 uv run pytest -q
     local rc=$?
     [ "$rc" -eq 0 ] || [ "$rc" -eq 5 ]
 }

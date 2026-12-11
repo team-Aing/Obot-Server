@@ -21,3 +21,6 @@ build/
 .vscode/
 .idea/
 .DS_Store
+
+# Claude Code local overrides (not shared)
+.claude/settings.local.json
