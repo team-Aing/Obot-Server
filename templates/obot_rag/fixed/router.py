@@ -55,6 +55,19 @@ def _require_ready(docs: list) -> None:
         raise HTTPException(503, "obot index is warming up")
 
 
+def _aggregate(model, key: tuple, system: str, message: str, history: list) -> dict | None:
+    """SQL-backed answer, or None so the caller falls back to search."""
+    try:
+        result = sql_agent.query(model, message, DBS[key])
+    except sql_agent.SQLError:
+        return None
+    if result is None:
+        return None
+    sql, rows = result
+    text = generator.sql_answer(model, system, message, sql, rows, history)
+    return {"answer": text, "sources": []}
+
+
 def _chat(key: tuple, docs: list, system: str, req: ChatRequest) -> dict:
     _require_ready(docs)
     try:
@@ -64,11 +77,9 @@ def _chat(key: tuple, docs: list, system: str, req: ChatRequest) -> dict:
     history = [t.model_dump() for t in req.history]
     try:
         if query_router.route(model, req.message, docs) == "aggregate":
-            result = sql_agent.query(model, req.message, DBS[key])
-            if result is not None:
-                sql, rows = result
-                text = generator.sql_answer(model, system, req.message, sql, rows, history)
-                return {"answer": text, "sources": []}
+            answer = _aggregate(model, key, system, req.message, history)
+            if answer is not None:
+                return answer
         top_k = req.top_k or max(int(d.config.get("default_top_k") or 5) for d in docs)
         trio = [(d, INDEXES[d.slug], BM25S[d.slug]) for d in docs]
         hits = search(trio, req.message, top_k)

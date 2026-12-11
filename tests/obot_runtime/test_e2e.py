@@ -343,3 +343,17 @@ def test_sql_databases_built_at_import(tmp_path, monkeypatch):
     _, router = _serve(tmp_path, Fake(), docs=TWO, bots=BOTS)
     assert set(router.DBS) == {("rag", "products"), ("rag", "stores"), ("bot", "helper")}
     assert router.DBS[("bot", "helper")].run('SELECT count(*) AS n FROM "stores"') == [{"n": 2}]
+
+
+def test_sql_error_in_aggregate_path_falls_back_to_search(tmp_path, monkeypatch):
+    _keys(monkeypatch)
+    fake = Fake(route="aggregate")
+    client, router = _serve(tmp_path, fake)
+
+    def boom(*_):
+        raise router.sql_agent.SQLError("no such table")
+
+    monkeypatch.setattr(router.sql_agent, "query", boom)
+    r = _ask(client, "/obot/rag/products/chat")
+    assert r.status_code == 200, r.text
+    assert r.json()["sources"]

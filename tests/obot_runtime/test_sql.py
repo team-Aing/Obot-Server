@@ -63,7 +63,7 @@ def test_multi_statement_payload_and_denied_functions(tmp_path):
 
 def test_describe_truncates_samples(tmp_path):
     m, db = _db(tmp_path, {"d": ("d.json", [{"id": "a", "name": "x" * 500}])})
-    text = db.describe()
+    text = db.description
     assert "x" * 200 in text and "x" * 201 not in text
 
 
@@ -111,7 +111,7 @@ def test_bot_db_one_table_per_doc(tmp_path):
 
 def test_describe_lists_columns_and_samples(tmp_path):
     m, db = _db(tmp_path, {"d": ("d.json", NUM)})
-    text = db.describe()
+    text = db.description
     assert '"price" REAL' in text and '"name" TEXT' in text and "12000" in text
 
 
@@ -271,3 +271,13 @@ def test_prompt_lists_allowed_functions(tmp_path):
     assert prompt.startswith("You write one SQLite")
     assert "Allowed functions: " + ", ".join(sorted(m.sql_agent._ALLOWED_FUNCTIONS)) in prompt
     assert "row_number" in prompt and "no CTEs" not in prompt
+
+
+def test_description_built_once_at_construction(tmp_path):
+    m, db = _db(tmp_path, {"d": ("d.json", NUM)})
+    ran, real_run = [], db.run
+    db.run = lambda sql: ran.append(sql) or real_run(sql)
+    good = 'SELECT COUNT(*) AS n FROM "d"'
+    llm = FakeLLM(json.dumps({"sql": good}))
+    assert m.sql_agent.query(llm, "q", db) == (good, [{"n": 3}])
+    assert ran == [good] and db.description in llm.calls[0][1][0]["content"]

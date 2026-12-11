@@ -76,6 +76,7 @@ class Database:
         self._selects = 0  # SELECT authorizer callbacks for the statement being prepared
         for doc in docs:
             self._load(doc)
+        self.description = self._describe()  # schema + samples for every SQL-writer prompt
         # Lock down only after loading: the loader itself needs CREATE/INSERT.
         self._conn.execute("PRAGMA query_only = ON")
         self._conn.set_authorizer(self._authorize)
@@ -142,7 +143,7 @@ class Database:
             finally:
                 self._conn.set_progress_handler(None, 0)
 
-    def describe(self) -> str:
+    def _describe(self) -> str:
         parts = []
         for table, cols in self._tables.items():
             lines = [f"Table: {_q(table)}", "Columns:"]
@@ -159,7 +160,7 @@ class Database:
 def query(llm, question: str, db: Database):
     """Generate and run SQL, retrying once with the error; None if both fail."""
     messages = [
-        {"role": "user", "content": f"{db.describe()}\n\nQuestion: {question}"},
+        {"role": "user", "content": f"{db.description}\n\nQuestion: {question}"},
     ]
     for attempt in range(2):
         reply = llm.chat(db.prompt(), messages, json_mode=True)
