@@ -1,10 +1,21 @@
 """Reads the data files OBot generated: data/*/ documents and bots/*.md."""
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
 TEMPLATE_MAJOR = 1
+_SHARD_NAME = re.compile(r"embeddings-\d{3}\.f16\.npy")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+_MANIFEST_KEYS = (
+    "embedding_mode",
+    "embedding_model",
+    "dim",
+    "content_hash",
+    "chunk_count",
+    "shards",
+)
 
 
 class IndexLoadError(Exception):
@@ -70,11 +81,36 @@ def _check_major(version, name: str) -> None:
         )
 
 
+def validate_manifest(m: dict, slug: str) -> None:
+    name = f"{slug}/manifest.json"
+    if not isinstance(m, dict):
+        raise IndexLoadError(f"{name}: must be a JSON object")
+    missing = [k for k in _MANIFEST_KEYS if k not in m]
+    if missing:
+        raise IndexLoadError(f"{name}: missing keys {', '.join(missing)}")
+    if m["embedding_mode"] not in ("obot", "user"):
+        raise IndexLoadError(f"{name}: unknown embedding_mode")
+    if not isinstance(m["content_hash"], str) or not _SHA256.fullmatch(m["content_hash"]):
+        raise IndexLoadError(f"{name}: content_hash must be 64 hex characters")
+    if not isinstance(m["chunk_count"], int) or not isinstance(m["shards"], list):
+        raise IndexLoadError(f"{name}: chunk_count or shards has the wrong type")
+    if m["embedding_mode"] == "obot":
+        if not isinstance(m["embedding_model"], str) or not m["embedding_model"]:
+            raise IndexLoadError(f"{name}: embedding_model must be a non-empty string")
+        if not isinstance(m["dim"], int):
+            raise IndexLoadError(f"{name}: dim must be an integer")
+    for s in m["shards"]:
+        ok = isinstance(s, dict) and {"file", "rows", "sha256"} <= set(s)
+        if not ok or not isinstance(s["file"], str) or not _SHARD_NAME.fullmatch(s["file"]):
+            raise IndexLoadError(f"{name}: bad shard entry")
+
+
 def _load_doc(d: Path) -> Doc:
     config = _json(d / "config.json")
     manifest = _json(d / "manifest.json")
     _check_major(config.get("obot_template_version"), f"{d.name}/config.json")
     _check_major(manifest.get("obot_template_version"), f"{d.name}/manifest.json")
+    validate_manifest(manifest, d.name)
     return Doc(
         slug=d.name,
         config=config,
@@ -103,6 +139,8 @@ def _load_bot(path: Path) -> Bot:
             raise ValueError
         head = dict(ln.split(": ", 1) for ln in lines[1:end])
         docs = [s.strip() for s in head["documents"].split(",") if s.strip()]
+        if head["slug"] != path.stem:
+            raise IndexLoadError(f"{path.name}: front-matter slug differs from file name")
         return Bot(
             slug=head["slug"],
             documents=docs,

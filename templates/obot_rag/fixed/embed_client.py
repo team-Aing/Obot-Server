@@ -35,7 +35,7 @@ def embed(texts: list, mode: str, config: dict, manifest: dict, query: bool = Fa
     key = os.getenv(key_name)
     if not key:
         raise EmbeddingError(f"{key_name} not set")
-    if not base:
+    if mode != "obot" and not base:
         raise EmbeddingError("EMBED_BASE_URL not set")
     if not model:
         raise EmbeddingError("EMBED_MODEL not set")
@@ -54,7 +54,7 @@ def embed(texts: list, mode: str, config: dict, manifest: dict, query: bool = Fa
         out = np.asarray([d["embedding"] for d in rows], dtype=np.float32)
     except httpx.HTTPStatusError as e:
         raise EmbeddingError(f"embedding request failed: HTTP {e.response.status_code}") from None
-    except httpx.HTTPError as e:
+    except (httpx.HTTPError, httpx.InvalidURL) as e:
         raise EmbeddingError(f"embedding request failed: {type(e).__name__}") from None
     except (ValueError, KeyError, TypeError):
         raise EmbeddingError("embedding response is malformed") from None

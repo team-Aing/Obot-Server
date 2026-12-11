@@ -4,6 +4,7 @@ import hashlib
 import io
 import os
 import re
+import tempfile
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -11,7 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from . import embed_client
-from .loader import Doc, IndexLoadError
+from .loader import Doc, IndexLoadError, validate_manifest
 
 BATCH = 64
 
@@ -23,6 +24,7 @@ class Index:
     error: str | None = None
     thread: threading.Thread | None = None
     cache_path: Path | None = None
+    lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 def _open_obot(doc: Doc) -> np.ndarray:
@@ -45,7 +47,9 @@ def _open_obot(doc: Doc) -> np.ndarray:
         parts.append(arr)
     rows = sum(len(p) for p in parts)
     if rows != m["chunk_count"] or rows != len(doc.chunks):
-        raise IndexLoadError(f"{doc.slug}: {rows} embedding rows, chunk_count {m['chunk_count']}")
+        raise IndexLoadError(
+            f"{doc.slug}/manifest.json: {rows} embedding rows, chunk_count {m['chunk_count']}"
+        )
     if not parts:
         return np.zeros((0, 0), dtype=np.float32)
     return np.vstack(parts).astype(np.float32)
@@ -80,10 +84,14 @@ def _build(index: Index, doc: Doc) -> None:
         arr = np.vstack(parts).astype(np.float16) if parts else np.zeros((0, 0), np.float16)
         path = index.cache_path
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
-        with open(tmp, "wb") as f:
-            np.save(f, arr, allow_pickle=False)
-        os.replace(tmp, path)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                np.save(f, arr, allow_pickle=False)
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
         index.matrix = arr.astype(np.float32)
         index.error = None
         index.ready.set()
@@ -94,18 +102,21 @@ def _build(index: Index, doc: Doc) -> None:
 
 
 def ensure_building(index: Index, doc: Doc) -> None:
-    if index.ready.is_set() or index.cache_path is None:
-        return
-    if index.thread is not None and index.thread.is_alive():
-        return
-    index.error = None
-    index.thread = threading.Thread(target=_build, args=(index, doc), daemon=True)
-    index.thread.start()
+    # An unset EMBED_MODEL (no cache_path) needs a restart with the variable set.
+    with index.lock:
+        if index.ready.is_set() or index.cache_path is None:
+            return
+        if index.thread is not None and index.thread.is_alive():
+            return
+        index.error = None
+        index.thread = threading.Thread(target=_build, args=(index, doc), daemon=True)
+        index.thread.start()
 
 
 def open_index(doc: Doc) -> Index:
     index = Index()
-    if doc.manifest.get("embedding_mode") == "obot":
+    validate_manifest(doc.manifest, doc.slug)
+    if doc.manifest["embedding_mode"] == "obot":
         index.matrix = _open_obot(doc)
         index.ready.set()
         return index

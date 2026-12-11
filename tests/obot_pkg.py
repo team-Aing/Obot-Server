@@ -84,9 +84,3 @@ def import_fresh(tmp_path: Path, transport=None) -> SimpleNamespace:
     )
     mods.embed_client.TRANSPORT = transport
     return mods
-
-
-def cleanup(tmp_path: Path) -> None:
-    purge_obot_modules()
-    while str(tmp_path) in sys.path:
-        sys.path.remove(str(tmp_path))

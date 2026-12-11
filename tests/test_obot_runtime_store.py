@@ -1,4 +1,5 @@
 import json
+import threading
 import time
 
 import httpx
@@ -78,8 +79,69 @@ def test_obot_dim_or_count_mismatch_raises(tmp_path, field):
     mp.write_text(json.dumps(man))
     m = import_fresh(tmp_path)
     doc = m.loader.load_docs(tmp_path / "obot_rag")["people"]
-    with pytest.raises(m.loader.IndexLoadError):
+    with pytest.raises(m.loader.IndexLoadError, match=r"embeddings-000|manifest\.json"):
         m.store.open_index(doc)
+
+
+def _break_manifest(tmp_path, mutate):
+    mp = tmp_path / "obot_rag/data/people/manifest.json"
+    man = json.loads(mp.read_text())
+    mutate(man)
+    mp.write_text(json.dumps(man))
+    m = import_fresh(tmp_path)
+    return m
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda man: man.update(embedding_model=""),
+        lambda man: man.pop("chunk_count"),
+        lambda man: man.update(embedding_mode="bogus"),
+        lambda man: man.update(content_hash="../x"),
+        lambda man: man["shards"][0].update(file="../evil.npy"),
+    ],
+)
+def test_bad_manifest_raises_naming_manifest(tmp_path, mutate):
+    build_package(tmp_path, DOCS)
+    m = _break_manifest(tmp_path, mutate)
+    with pytest.raises(m.loader.IndexLoadError, match=r"manifest\.json"):
+        m.loader.load_docs(tmp_path / "obot_rag")
+
+
+def test_bot_slug_must_match_file_name(tmp_path):
+    build_package(tmp_path, DOCS, bots=BOTS)
+    bp = tmp_path / "obot_rag/bots/helper.md"
+    bp.write_text(bp.read_text().replace("slug: helper", "slug: other"))
+    m = import_fresh(tmp_path)
+    with pytest.raises(m.loader.IndexLoadError, match="helper.md"):
+        m.loader.load_bots(tmp_path / "obot_rag")
+
+
+def test_ensure_building_single_start_under_race(tmp_path, monkeypatch):
+    _user_env(monkeypatch, tmp_path)
+    build_package(tmp_path, DOCS, mode="user")
+    m = import_fresh(tmp_path, counting_transport([], status=500))
+    doc = m.loader.load_docs(tmp_path / "obot_rag")["people"]
+    idx = m.store.open_index(doc)
+    idx.thread.join(5)
+    assert idx.error and not idx.ready.is_set()
+    calls = []
+    m.embed_client.TRANSPORT = counting_transport(calls)
+    barrier = threading.Barrier(8)
+
+    def go():
+        barrier.wait(5)
+        m.store.ensure_building(idx, doc)
+
+    ts = [threading.Thread(target=go, daemon=True) for _ in range(8)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(5)
+    assert idx.ready.wait(5) and idx.error is None
+    assert [len(b["input"]) for _, b in calls] == [64, 64, 22]
+    assert not list((tmp_path / "cache/people").glob("*.tmp"))
 
 
 def test_template_major_mismatch_raises(tmp_path):
