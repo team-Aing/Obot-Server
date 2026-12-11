@@ -22,5 +22,7 @@ build/
 .idea/
 .DS_Store
 
-# Claude Code local overrides (not shared)
-.claude/settings.local.json
+# Claude Code / Codex / agent harness — local developer tooling, not shared
+.claude/
+.agents/
+.codex/
