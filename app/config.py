@@ -16,6 +16,33 @@ class Settings:
     # §4.1: GitHub logins granted the admin role on login
     admin_github_logins: frozenset[str] = field(default_factory=lambda: _csv("ADMIN_GITHUB_LOGINS"))
     session_cookie: str = "obot_session"
+    # GitHub App — all optional: missing means the feature is unavailable, not a startup error
+    github_app_id: str = field(default_factory=lambda: os.environ.get("GITHUB_APP_ID", ""))
+    github_private_key: str = field(
+        default_factory=lambda: os.environ.get("GITHUB_PRIVATE_KEY", "")
+    )
+    github_client_id: str = field(default_factory=lambda: os.environ.get("GITHUB_CLIENT_ID", ""))
+    github_client_secret: str = field(
+        default_factory=lambda: os.environ.get("GITHUB_CLIENT_SECRET", "")
+    )
+    github_webhook_secret: str = field(
+        default_factory=lambda: os.environ.get("GITHUB_WEBHOOK_SECRET", "")
+    )
+    github_app_name: str = field(default_factory=lambda: os.environ.get("GITHUB_APP_NAME", "obot"))
+    # DataGSM OAuth — §4.2
+    datagsm_client_id: str = field(default_factory=lambda: os.environ.get("DATAGSM_CLIENT_ID", ""))
+    datagsm_client_secret: str = field(
+        default_factory=lambda: os.environ.get("DATAGSM_CLIENT_SECRET", "")
+    )
+    datagsm_auth_url: str = field(default_factory=lambda: os.environ.get("DATAGSM_AUTH_URL", ""))
+    datagsm_token_url: str = field(default_factory=lambda: os.environ.get("DATAGSM_TOKEN_URL", ""))
+    datagsm_userinfo_url: str = field(
+        default_factory=lambda: os.environ.get("DATAGSM_USERINFO_URL", "")
+    )
+    # Frontend base URL for same-site cookie deployment (§4.2)
+    frontend_base_url: str = field(
+        default_factory=lambda: os.environ.get("FRONTEND_BASE_URL", "http://localhost:3000")
+    )
 
 
 def require_database_url() -> str:

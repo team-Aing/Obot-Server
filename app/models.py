@@ -63,6 +63,10 @@ class User(Base):
     role: Mapped[str] = mapped_column(String(16), default="user")  # user | admin
     is_new: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(ts(), default=utcnow)
+    # GitHub App user token — stored encrypted with the same Fernet as embed keys (§4.2)
+    github_access_token_enc: Mapped[str | None] = mapped_column(Text)
+    github_refresh_token_enc: Mapped[str | None] = mapped_column(Text)
+    github_token_expires_at: Mapped[datetime | None] = mapped_column(ts())
 
 
 class UserSession(Base):
@@ -204,3 +208,35 @@ class UsageRecord(Base):
     day: Mapped[date] = mapped_column(Date, primary_key=True)
     requests: Mapped[int] = mapped_column(BigInteger, default=0)
     tokens: Mapped[int] = mapped_column(BigInteger, default=0)
+
+
+class OAuthState(Base):
+    """Short-lived server-side state for OAuth flows (§4.2). Deleted on consume."""
+
+    __tablename__ = "oauth_states"
+    __table_args__ = TABLE_ARGS
+
+    state_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    provider: Mapped[str] = mapped_column(String(16))  # "github" | "datagsm"
+    next_url: Mapped[str | None] = mapped_column(String(512))
+    # Populated when state was created by an already-signed-in user (identity-link flow, AC5)
+    user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.user_id", ondelete="CASCADE"), index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(ts(), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(ts(), index=True)
+
+
+class GithubInstallation(Base):
+    """Cached GitHub App installation per user (§4.2, F-06)."""
+
+    __tablename__ = "github_installations"
+    __table_args__ = TABLE_ARGS
+
+    installation_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.user_id", ondelete="CASCADE"), index=True
+    )
+    account: Mapped[str] = mapped_column(String(255))
+    repo_count: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(ts(), default=utcnow)
