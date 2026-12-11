@@ -34,6 +34,7 @@ _SQL = re.compile(r"\bselect\b.*\bfrom\b", re.I | re.S)
 _NUMERIC_RATIO = 0.95
 _ID_NAME = re.compile(r"(?:^|[_\- ])id$", re.I)
 _ID_CAMEL = re.compile(r"[a-z0-9](?:Id|ID)$")
+_SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
 
 class ConfigSlots(BaseModel):
@@ -106,6 +107,17 @@ def _check_prose(name: str, text: str, max_len: int, errors: list[str]) -> None:
         errors.append(f"{name}: looks like a secret key")
 
 
+def _check_slug(slug: str) -> None:
+    if not _SLUG.fullmatch(slug):
+        raise ValueError(f"invalid slug {slug!r}: use lowercase letters, digits and single '-'")
+
+
+def _check_record_template(ch: ChunkingSlots, id_field: str | None, errors: list[str]) -> None:
+    _check_prose("chunking.record_template", ch.record_template, 2000, errors)
+    if ch.strategy == "record_split" and id_field and f"{{{id_field}}}" not in ch.record_template:
+        errors.append(f"chunking.record_template: record_split needs {{{id_field}}}")
+
+
 def validate_slots(slots: DocSlots, records: list[dict]) -> list[str]:
     errors: list[str] = []
     fields = set(record_fields(records))
@@ -141,6 +153,7 @@ def validate_slots(slots: DocSlots, records: list[dict]) -> list[str]:
     for name in chunker.PLACEHOLDER.findall(ch.record_template):
         if name not in fields:
             errors.append(f"chunking.record_template: unknown field {name!r}")
+    _check_record_template(ch, c.id_field, errors)
 
     _check_prose("prompt.service_context", p.service_context, 500, errors)
     _check_prose("prompt.description", p.description, 1000, errors)
@@ -170,6 +183,11 @@ def _safe_name(filename: str) -> str:
     return "문서" if not name or KEY_LIKE.search(name) else name
 
 
+def _default_strategy(records: list[dict], template: str, max_chars: int) -> Strategy:
+    too_long = any(len(chunker.render_template(template, r)) > max_chars for r in records)
+    return "record_split" if too_long else "record"
+
+
 def default_slots(records: list[dict], filename: str) -> DocSlots:
     fields = record_fields(records)
     numeric = [f for f in fields if _numeric_share(f, records) >= _NUMERIC_RATIO]
@@ -185,6 +203,8 @@ def default_slots(records: list[dict], filename: str) -> DocSlots:
         None,
     )
     name = _safe_name(filename)
+    # every field is in text or numeric, so a detected id_field is always in the template
+    template = "\n".join(f"{f}: {{{f}}}" for f in text + numeric)
     return DocSlots(
         config=ConfigSlots(
             id_field=id_field,
@@ -197,10 +217,10 @@ def default_slots(records: list[dict], filename: str) -> DocSlots:
             query_task="Given a question, retrieve records that answer it",
         ),
         chunking=ChunkingSlots(
-            strategy="record",
+            strategy=_default_strategy(records, template, 1000),
             max_chars=1000,
             overlap=0,
-            record_template="\n".join(f"{f}: {{{f}}}" for f in text + numeric),
+            record_template=template,
         ),
         prompt=PromptSlots(
             service_context="", description=f"{name} 데이터", answer_rules=[], aggregate_hint=""
@@ -243,6 +263,7 @@ def fixed_files() -> dict[str, bytes]:
 def render_document(
     doc_slug: str, filename: str, slots: DocSlots, obot_base_url: str
 ) -> dict[str, str]:
+    _check_slug(doc_slug)
     ctx = {
         "c": slots.config,
         "ch": slots.chunking,
@@ -264,11 +285,13 @@ def render_document(
 def render_bot(
     bot_slug: str, doc_slugs: list[str], tone: str, language: str, system_prompt: str
 ) -> dict[str, str]:
-    for v in (bot_slug, tone, language, *doc_slugs):
+    for slug in (bot_slug, *doc_slugs):
+        _check_slug(slug)
+    if KEY_LIKE.search(system_prompt):
+        raise ValueError("system_prompt looks like it contains a secret key")
+    for v in (tone, language):
         if "\n" in v or "\r" in v or "---" in v:
             raise ValueError("front-matter values must not contain a newline or '---'")
-    if any("," in d for d in doc_slugs):
-        raise ValueError("document slugs must not contain a comma")
     text = _ENV.get_template("bot.md.j2").render(
         slug=bot_slug,
         documents=doc_slugs,
@@ -296,6 +319,7 @@ def build_index_files(
     vectors: np.ndarray | None,
     shard_bytes: int = 45 * 1024 * 1024,
 ) -> dict[str, bytes]:
+    _check_slug(doc_slug)
     if (mode == "obot") != (vectors is not None):
         raise ValueError("vectors are required in obot mode and not allowed in user mode")
     if mode == "obot" and not model:

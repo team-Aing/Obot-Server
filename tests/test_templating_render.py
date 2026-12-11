@@ -174,3 +174,22 @@ def test_no_key_values_rendered():
     out = render_document("doc", "f.json", _slots(), "https://o.example")
     out.update(render_bot("b", ["doc"], "t", "ko", "p"))
     assert not [k for k, v in out.items() if KEY_LIKE.search(v)]
+
+
+@pytest.mark.parametrize("bad", ["../../app/main", "A", "a--b", "", "-a", "a/b"])
+def test_slugs_must_be_kebab_case(bad):
+    with pytest.raises(ValueError, match="slug"):
+        render_document(bad, "f.json", _slots(), "https://o.example")
+    with pytest.raises(ValueError, match="slug"):
+        build_index_files(bad, RECORDS, _slots(), "user", None, None)
+    with pytest.raises(ValueError, match="slug"):
+        render_bot(bad, ["doc"], "t", "ko", "p")
+    with pytest.raises(ValueError, match="slug"):
+        render_bot("b", ["doc", bad], "t", "ko", "p")
+
+
+def test_render_bot_rejects_key_like_system_prompt():
+    key = "sk-" + "abcdefgh" + "12345678"
+    with pytest.raises(ValueError, match="system_prompt") as e:
+        render_bot("b", ["doc"], "t", "ko", f"Use {key} please")
+    assert key not in str(e.value)

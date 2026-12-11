@@ -254,3 +254,36 @@ def test_default_id_case_insensitive(field):
 def test_default_id_rejects_words_ending_in_id(field):
     r = [{field: 1, "n": "a"}, {field: 2, "n": "b"}]
     assert t.default_slots(r, "f").config.id_field is None
+
+
+def test_record_template_prose_checks():
+    has(lambda s: setattr(s.chunking, "record_template", "{name} " + "x" * 2000), "longer than")
+    has(lambda s: setattr(s.chunking, "record_template", "{{ name }}"), "template syntax")
+    key = "sk-" + "abcdefgh" + "12345678"
+    has(lambda s: setattr(s.chunking, "record_template", f"{{name}} {key}"), "secret key")
+
+
+def test_record_split_requires_id_placeholder():
+    def split(tpl):
+        def mutate(s):
+            s.chunking.strategy = "record_split"
+            s.chunking.record_template = tpl
+
+        return mutate
+
+    has(split("{name}"), "{id}")
+    assert errs(split("id: {id}\n{name}")) == []
+    no_id = split("{name}")
+    assert errs(lambda s: (no_id(s), setattr(s.config, "id_field", None))) == []
+    assert errs(lambda s: setattr(s.chunking, "strategy", "field_group")) == []
+
+
+def test_default_long_records_use_record_split():
+    records = [{"id": "a", "body": "x" * 30000}, {"id": "b", "body": "short"}]
+    d = t.default_slots(records, "f.json")
+    assert d.chunking.strategy == "record_split"
+    assert t.validate_slots(d, records) == []
+    chunks = t.chunk_records(t.assign_ids(records, d.config.id_field), d)
+    prefix = len("id: a\n")
+    assert len(chunks) > 30 and all(len(c["text"]) <= d.chunking.max_chars + prefix for c in chunks)
+    assert t.default_slots(DEFAULT_CASES["csv"], "f").chunking.strategy == "record"
