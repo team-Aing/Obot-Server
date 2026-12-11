@@ -212,7 +212,7 @@ async def test_list_bots_returns_fields(app, db, client):
         target={"repo": "acme/shop", "base_branch": "main", "head_branch": "obot/shop"},
     )
     doc = await _make_doc(db, rag.rag_id, name="상품목록")
-    bot = await _make_bot(db, rag.rag_id, user.user_id, doc_ids=[doc.doc_id], status="pr_open")
+    bot = await _make_bot(db, rag.rag_id, user.user_id, doc_ids=[doc.doc_id], status="modified")
     await db.commit()
     si = await sign_in(db, client, user)
 
@@ -226,8 +226,24 @@ async def test_list_bots_returns_fields(app, db, client):
     assert b["rag_name"] == "상품 안내"
     assert "상품목록" in b["documents"]
     assert b["repo"] == "acme/shop"
-    assert b["status"] == "pr_open"
+    assert b["status"] == "modified"
     assert b["endpoint"] == f"/obot/bots/{bot.slug}/chat"
+
+
+async def test_list_bots_pr_number(app, db, client):
+    user = await make_user(db)
+    rag = await _make_rag(db, user.user_id)
+    bot = await _make_bot(db, rag.rag_id, user.user_id, status="pr_open")
+    pr = await _make_pr(db, rag.rag_id, status="open", number=7, bot_ids=[bot.bot_id])
+    await db.commit()
+    si = await sign_in(db, client, user)
+
+    r = await si.client.get("/bots")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["pending_count"] == 0  # pr_open is not pending
+    b = data["bots"][0]
+    assert b["pr_number"] == pr.number
 
 
 async def test_list_bots_requires_auth(client):

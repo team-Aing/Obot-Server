@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import keys
 from app.auth import current_user, get_owned_bot, require_csrf
 from app.db import get_session
 from app.errors import ApiError, ErrorRes
@@ -52,6 +53,8 @@ async def create_bot(
     rag = await db.get(Rag, req.rag_id)
     if rag is None or rag.user_id != user.user_id:
         raise ApiError(404, "NOT_FOUND", "RAG를 찾을 수 없어요")
+
+    await keys.lock_rag(db, rag)
 
     # validate doc_ids belong to this RAG
     if req.doc_ids:
@@ -126,7 +129,7 @@ async def list_bots(
     if not bots:
         return BotListRes(pending_count=0, bots=[])
 
-    pending_count = sum(1 for b in bots if b.status == "pr_open")
+    pending_count = sum(1 for b in bots if b.status in {"draft", "modified"})
 
     # load RAGs for all bots (deduplicated)
     rag_ids = list({b.rag_id for b in bots})
