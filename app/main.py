@@ -16,6 +16,7 @@ from app.routers import admin, rags
 from app.routers.auth import router as auth_router
 from app.routers.github import router as github_router
 from app.routers.users import router as users_router
+from app.routers.webhook import router as webhook_router
 
 
 @asynccontextmanager
@@ -34,6 +35,7 @@ def create_app() -> FastAPI:
     app.include_router(github_router)
     app.include_router(admin.router)
     app.include_router(rags.router)
+    app.include_router(webhook_router)
 
     @app.get(
         "/health",

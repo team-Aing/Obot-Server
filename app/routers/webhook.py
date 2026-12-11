@@ -1,0 +1,164 @@
+"""GitHub webhook handler (spec F-14, §7.3 endpoint 40)."""
+
+import hashlib
+import hmac
+import json
+
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request, Response
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.config import get_settings
+from app.db import get_sessionmaker
+from app.errors import ApiError
+from app.models import Bot, Document, GithubInstallation, PullRequest, Rag, User, utcnow
+
+router = APIRouter()
+
+
+def get_db_factory() -> async_sessionmaker[AsyncSession]:
+    return get_sessionmaker()
+
+
+def _verify_signature(body: bytes, signature: str | None) -> bool:
+    secret = get_settings().github_webhook_secret
+    if not secret:
+        return True
+    if not signature:
+        return False
+    expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature)
+
+
+@router.post("/github/webhook", status_code=204)
+async def github_webhook(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    x_hub_signature_256: str | None = Header(None),
+    x_github_event: str | None = Header(None),
+    db_factory: async_sessionmaker[AsyncSession] = Depends(get_db_factory),
+) -> Response:
+    body = await request.body()
+    if not _verify_signature(body, x_hub_signature_256):
+        raise ApiError(401, "UNAUTHORIZED", "서명이 맞지 않아요")
+    payload = json.loads(body)
+    if x_github_event == "pull_request":
+        background_tasks.add_task(_on_pull_request, payload, db_factory)
+    elif x_github_event in ("installation", "installation_repositories"):
+        background_tasks.add_task(_on_installation, payload, db_factory)
+    return Response(status_code=204)
+
+
+async def _on_pull_request(payload: dict, db_factory: async_sessionmaker[AsyncSession]) -> None:
+    if payload.get("action") != "closed":
+        return
+
+    pr_data = payload.get("pull_request", {})
+    head_branch: str = pr_data.get("head", {}).get("ref", "")
+    merged: bool = pr_data.get("merged", False)
+
+    async with db_factory() as db:
+        result = await db.execute(
+            select(PullRequest).where(
+                PullRequest.branch == head_branch,
+                PullRequest.status == "open",
+            )
+        )
+        pr = result.scalars().first()
+        if pr is None:
+            await db.commit()
+            return
+
+        rag = await db.get(Rag, pr.rag_id)
+        if rag is None:
+            await db.commit()
+            return
+
+        if merged:
+            pr.status = "merged"
+
+            for doc_id in pr.doc_ids or []:
+                doc = await db.get(Document, doc_id)
+                if doc:
+                    doc.changed = False
+
+            remaining = await db.execute(
+                select(Document).where(
+                    Document.rag_id == rag.rag_id,
+                    Document.changed.is_(True),
+                )
+            )
+            if remaining.scalars().first() is not None:
+                rag.status = "changes_pending"
+            else:
+                rag.status = "merged"
+
+            for bot_id in pr.bot_ids or []:
+                bot = await db.get(Bot, bot_id)
+                if bot:
+                    bot.status = "merged"
+
+        else:
+            pr.status = "closed"
+
+            merged_prs_result = await db.execute(
+                select(PullRequest).where(
+                    PullRequest.rag_id == rag.rag_id,
+                    PullRequest.status == "merged",
+                )
+            )
+            merged_prs = merged_prs_result.scalars().all()
+            has_merged_pr = len(merged_prs) > 0
+
+            rag.status = "changes_pending" if has_merged_pr else "draft"
+
+            for bot_id in pr.bot_ids or []:
+                bot = await db.get(Bot, bot_id)
+                if bot:
+                    bot_was_merged = any(bot_id in (p.bot_ids or []) for p in merged_prs)
+                    bot.status = "modified" if bot_was_merged else "draft"
+
+        await db.commit()
+
+
+async def _on_installation(payload: dict, db_factory: async_sessionmaker[AsyncSession]) -> None:
+    action = payload.get("action")
+    installation = payload.get("installation", {})
+    inst_id: int | None = installation.get("id")
+
+    if inst_id is None:
+        return
+
+    async with db_factory() as db:
+        if action == "deleted":
+            existing = await db.get(GithubInstallation, inst_id)
+            if existing:
+                await db.delete(existing)
+        else:
+            sender = payload.get("sender", {})
+            sender_github_id: int | None = sender.get("id")
+            if sender_github_id is None:
+                await db.commit()
+                return
+
+            user_result = await db.execute(select(User).where(User.github_id == sender_github_id))
+            user = user_result.scalars().first()
+            if user is None:
+                await db.commit()
+                return
+
+            existing = await db.get(GithubInstallation, inst_id)
+            if existing:
+                existing.account = installation.get("account", {}).get("login", existing.account)
+                existing.updated_at = utcnow()
+            else:
+                db.add(
+                    GithubInstallation(
+                        installation_id=inst_id,
+                        user_id=user.user_id,
+                        account=installation.get("account", {}).get("login", ""),
+                        updated_at=utcnow(),
+                    )
+                )
+
+        await db.commit()

@@ -1,0 +1,407 @@
+"""Tests for POST /github/webhook (spec F-14, §7.3 endpoint 40)."""
+
+import hashlib
+import hmac
+import json
+
+import httpx
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import get_settings
+from app.models import Bot, Document, GithubInstallation, PullRequest, Rag, new_id, utcnow
+from tests.conftest import make_user
+
+
+def _sign(body: bytes, secret: str = "test_secret") -> str:  # noqa: S107
+    return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+
+
+def _post_webhook(client, payload: dict, *, event: str, secret: str = "test_secret"):  # noqa: S107
+    body = json.dumps(payload).encode()
+    return client.post(
+        "/github/webhook",
+        content=body,
+        headers={
+            "Content-Type": "application/json",
+            "X-Hub-Signature-256": _sign(body, secret),
+            "X-GitHub-Event": event,
+        },
+        follow_redirects=False,
+    )
+
+
+@pytest.fixture(autouse=True)
+def webhook_secret(monkeypatch):
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test_secret")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+def webhook_app(app, sessionmaker):
+    """App with get_db_factory overridden to use the test sessionmaker."""
+    from app.routers.webhook import get_db_factory
+
+    app.dependency_overrides[get_db_factory] = lambda: sessionmaker
+    return app
+
+
+@pytest.fixture
+async def webhook_client(webhook_app) -> httpx.AsyncClient:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=webhook_app), base_url="http://test"
+    ) as c:
+        yield c
+
+
+# ── Helpers ────────────────────────────────────────────────────────────────────
+
+
+async def _make_rag(db: AsyncSession, user_id: str, *, status: str = "pr_open") -> Rag:
+    rag = Rag(
+        rag_id=new_id("rag_"),
+        user_id=user_id,
+        name="shop",
+        status=status,
+        embedding_mode="obot",
+    )
+    db.add(rag)
+    await db.flush()
+    return rag
+
+
+async def _make_pr(
+    db: AsyncSession,
+    rag_id: str,
+    *,
+    branch: str = "obot/shop",
+    status: str = "open",
+    doc_ids: list[str] | None = None,
+    bot_ids: list[str] | None = None,
+) -> PullRequest:
+    pr = PullRequest(
+        pr_id=new_id("pr_"),
+        rag_id=rag_id,
+        type="create",
+        status=status,
+        branch=branch,
+        doc_ids=doc_ids or [],
+        bot_ids=bot_ids or [],
+    )
+    db.add(pr)
+    await db.flush()
+    return pr
+
+
+async def _make_doc(db: AsyncSession, rag_id: str, *, changed: bool = False) -> Document:
+    doc_id = new_id("doc_")
+    doc = Document(
+        doc_id=doc_id,
+        rag_id=rag_id,
+        name="상품목록",
+        slug=doc_id,
+        filename="products.csv",
+        format="csv",
+        changed=changed,
+    )
+    db.add(doc)
+    await db.flush()
+    return doc
+
+
+async def _make_bot(db: AsyncSession, rag_id: str, user_id: str, *, status: str = "pr_open") -> Bot:
+    bot = Bot(
+        bot_id=new_id("bot_"),
+        user_id=user_id,
+        rag_id=rag_id,
+        name="shop-bot",
+        slug="shop-bot",
+        doc_ids=[],
+        system_prompt="",
+        status=status,
+    )
+    db.add(bot)
+    await db.flush()
+    return bot
+
+
+# ── Signature verification ─────────────────────────────────────────────────────
+
+
+async def test_webhook_invalid_signature(webhook_client):
+    """Wrong HMAC → 401."""
+    payload = {"action": "ping"}
+    body = json.dumps(payload).encode()
+    r = await webhook_client.post(
+        "/github/webhook",
+        content=body,
+        headers={
+            "Content-Type": "application/json",
+            "X-Hub-Signature-256": "sha256=deadbeef",
+            "X-GitHub-Event": "ping",
+        },
+    )
+    assert r.status_code == 401
+
+
+async def test_webhook_missing_signature(webhook_client):
+    """Secret configured but no signature header → 401."""
+    payload = {"action": "ping"}
+    r = await webhook_client.post(
+        "/github/webhook",
+        json=payload,
+        headers={"X-GitHub-Event": "ping"},
+    )
+    assert r.status_code == 401
+
+
+async def test_webhook_no_secret_accepts_any(app, sessionmaker, monkeypatch):
+    """When GITHUB_WEBHOOK_SECRET is not set, skip signature check."""
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "")
+    get_settings.cache_clear()
+
+    from app.routers.webhook import get_db_factory
+
+    app.dependency_overrides[get_db_factory] = lambda: sessionmaker
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            "/github/webhook",
+            json={"action": "ping"},
+            headers={"X-GitHub-Event": "ping"},
+        )
+    assert r.status_code == 204
+
+
+async def test_webhook_valid_signature_returns_204(webhook_client):
+    """Valid signature → 204."""
+    payload = {"action": "ping"}
+    r = await _post_webhook(webhook_client, payload, event="ping")
+    assert r.status_code == 204
+
+
+# ── pull_request: merged ───────────────────────────────────────────────────────
+
+
+async def test_pr_merged_updates_statuses(webhook_client, db):
+    """PR merged → PR/RAG/Bot all set to merged."""
+    user = await make_user(db)
+    rag = await _make_rag(db, user.user_id)
+    bot = await _make_bot(db, rag.rag_id, user.user_id)
+    pr = await _make_pr(db, rag.rag_id, branch="obot/shop", bot_ids=[bot.bot_id])
+    await db.commit()
+
+    payload = {
+        "action": "closed",
+        "pull_request": {
+            "number": 1,
+            "head": {"ref": "obot/shop"},
+            "base": {"repo": {"full_name": "acme/shop"}},
+            "merged": True,
+        },
+    }
+    r = await _post_webhook(webhook_client, payload, event="pull_request")
+    assert r.status_code == 204
+
+    await db.refresh(pr)
+    await db.refresh(rag)
+    await db.refresh(bot)
+    assert pr.status == "merged"
+    assert rag.status == "merged"
+    assert bot.status == "merged"
+
+
+async def test_pr_merged_clears_document_changed_flag(webhook_client, db):
+    """Merged PR clears the changed flag on its included documents."""
+    user = await make_user(db)
+    rag = await _make_rag(db, user.user_id)
+    doc = await _make_doc(db, rag.rag_id, changed=True)
+    await _make_pr(db, rag.rag_id, doc_ids=[doc.doc_id])
+    await db.commit()
+
+    payload = {
+        "action": "closed",
+        "pull_request": {
+            "number": 1,
+            "head": {"ref": "obot/shop"},
+            "base": {"repo": {"full_name": "acme/shop"}},
+            "merged": True,
+        },
+    }
+    r = await _post_webhook(webhook_client, payload, event="pull_request")
+    assert r.status_code == 204
+
+    await db.refresh(doc)
+    assert doc.changed is False
+
+
+async def test_pr_merged_rag_changes_pending_when_other_docs_still_changed(webhook_client, db):
+    """If docs outside the PR are still changed after merge, RAG → changes_pending."""
+    user = await make_user(db)
+    rag = await _make_rag(db, user.user_id)
+    doc_in_pr = await _make_doc(db, rag.rag_id, changed=True)
+    # This doc is NOT in the PR → still changed after PR merges
+    await _make_doc(db, rag.rag_id, changed=True)
+    await _make_pr(db, rag.rag_id, doc_ids=[doc_in_pr.doc_id])
+    await db.commit()
+
+    payload = {
+        "action": "closed",
+        "pull_request": {
+            "number": 1,
+            "head": {"ref": "obot/shop"},
+            "base": {"repo": {"full_name": "acme/shop"}},
+            "merged": True,
+        },
+    }
+    r = await _post_webhook(webhook_client, payload, event="pull_request")
+    assert r.status_code == 204
+
+    await db.refresh(rag)
+    assert rag.status == "changes_pending"
+
+
+# ── pull_request: closed without merge ────────────────────────────────────────
+
+
+async def test_pr_closed_unmerged_first_pr_resets_to_draft(webhook_client, db):
+    """Closed without merge (no prior merged PRs) → RAG draft, bot draft."""
+    user = await make_user(db)
+    rag = await _make_rag(db, user.user_id)
+    bot = await _make_bot(db, rag.rag_id, user.user_id)
+    pr = await _make_pr(db, rag.rag_id, branch="obot/shop", bot_ids=[bot.bot_id])
+    await db.commit()
+
+    payload = {
+        "action": "closed",
+        "pull_request": {
+            "number": 1,
+            "head": {"ref": "obot/shop"},
+            "base": {"repo": {"full_name": "acme/shop"}},
+            "merged": False,
+        },
+    }
+    r = await _post_webhook(webhook_client, payload, event="pull_request")
+    assert r.status_code == 204
+
+    await db.refresh(pr)
+    await db.refresh(rag)
+    await db.refresh(bot)
+    assert pr.status == "closed"
+    assert rag.status == "draft"
+    assert bot.status == "draft"
+
+
+async def test_pr_closed_unmerged_subsequent_pr_reverts_to_changes_pending(webhook_client, db):
+    """Closed without merge (prior merged PR exists) → RAG changes_pending, bot modified."""
+    user = await make_user(db)
+    rag = await _make_rag(db, user.user_id)
+    bot = await _make_bot(db, rag.rag_id, user.user_id)
+    # Simulate a previous merged PR that included this bot
+    old_pr = await _make_pr(
+        db, rag.rag_id, branch="obot/shop-1", status="merged", bot_ids=[bot.bot_id]
+    )
+    old_pr.status = "merged"
+    new_pr = await _make_pr(db, rag.rag_id, branch="obot/shop-2", bot_ids=[bot.bot_id])
+    await db.commit()
+
+    payload = {
+        "action": "closed",
+        "pull_request": {
+            "number": 2,
+            "head": {"ref": "obot/shop-2"},
+            "base": {"repo": {"full_name": "acme/shop"}},
+            "merged": False,
+        },
+    }
+    r = await _post_webhook(webhook_client, payload, event="pull_request")
+    assert r.status_code == 204
+
+    await db.refresh(new_pr)
+    await db.refresh(rag)
+    await db.refresh(bot)
+    assert new_pr.status == "closed"
+    assert rag.status == "changes_pending"
+    assert bot.status == "modified"
+
+
+async def test_pr_webhook_ignores_unknown_branch(webhook_client, db):
+    """Webhook for a branch OBot doesn't track → 204 with no DB changes."""
+    user = await make_user(db)
+    rag = await _make_rag(db, user.user_id)
+    await db.commit()
+
+    payload = {
+        "action": "closed",
+        "pull_request": {
+            "number": 99,
+            "head": {"ref": "feature/unrelated"},
+            "base": {"repo": {"full_name": "acme/shop"}},
+            "merged": True,
+        },
+    }
+    r = await _post_webhook(webhook_client, payload, event="pull_request")
+    assert r.status_code == 204
+    # RAG status unchanged
+    await db.refresh(rag)
+    assert rag.status == "pr_open"
+
+
+# ── installation events ────────────────────────────────────────────────────────
+
+
+async def test_installation_created_adds_row(webhook_client, db):
+    """installation created event upserts a GithubInstallation row."""
+    user = await make_user(db)
+    await db.commit()
+
+    payload = {
+        "action": "created",
+        "installation": {
+            "id": 777,
+            "account": {"login": "acme"},
+            "app_repositories_count": 3,
+        },
+        "sender": {"id": user.github_id, "login": user.github_login},
+    }
+    r = await _post_webhook(webhook_client, payload, event="installation")
+    assert r.status_code == 204
+
+    result = await db.execute(
+        select(GithubInstallation).where(GithubInstallation.installation_id == 777)
+    )
+    inst = result.scalars().first()
+    assert inst is not None
+    assert inst.account == "acme"
+    assert inst.user_id == user.user_id
+
+
+async def test_installation_deleted_removes_row(webhook_client, db):
+    """installation deleted event removes the GithubInstallation row."""
+    user = await make_user(db)
+    db.add(
+        GithubInstallation(
+            installation_id=888,
+            user_id=user.user_id,
+            account="acme",
+            updated_at=utcnow(),
+        )
+    )
+    await db.commit()
+
+    payload = {
+        "action": "deleted",
+        "installation": {"id": 888, "account": {"login": "acme"}},
+        "sender": {"id": user.github_id},
+    }
+    r = await _post_webhook(webhook_client, payload, event="installation")
+    assert r.status_code == 204
+
+    result = await db.execute(
+        select(GithubInstallation).where(GithubInstallation.installation_id == 888)
+    )
+    assert result.scalars().first() is None
