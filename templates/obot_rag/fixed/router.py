@@ -79,10 +79,7 @@ def _row_sources(docs: list, rows: list) -> list:
 
 def _aggregate(model, key: tuple, docs: list, system: str, message: str, history: list):
     """SQL-backed answer, or None so the caller falls back to search."""
-    try:
-        result = sql_agent.query(model, message, DBS[key])
-    except sql_agent.SQLError:
-        return None
+    result = sql_agent.query(model, message, DBS[key])  # returns None on SQLError
     if result is None:
         return None
     sql, rows = result

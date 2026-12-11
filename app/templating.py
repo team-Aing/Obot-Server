@@ -126,7 +126,9 @@ def _check_record_template(
         errors.append(f"chunking.record_template: record_split needs {{{id_field}}}")
 
 
-def _check_id_field(id_field: str | None, fields: set, records: list[dict], errors: list[str]):
+def _check_id_field(
+    id_field: str | None, fields: set, records: list[dict], errors: list[str]
+) -> None:
     if id_field is None:
         return
     if id_field not in fields:
