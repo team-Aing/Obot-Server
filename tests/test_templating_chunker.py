@@ -1,6 +1,8 @@
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 _PATH = Path(__file__).parent.parent / "templates/obot_rag/fixed/chunker.py"
 _spec = importlib.util.spec_from_file_location("obot_chunker", _PATH)
 chunker = importlib.util.module_from_spec(_spec)
@@ -29,8 +31,24 @@ def test_record_split_windows_and_id_prefix():
     pieces = chunker.chunk_record({"_id": "1", "t": text}, "1", ch, {"id_field": "sku"})
     assert len(pieces) == 3
     assert pieces[0] == text[:1000]
-    assert pieces[1] == "sku: 1\n" + text[900:1900]
-    assert pieces[2] == "sku: 1\n" + text[1800:2500]
+    assert pieces[1] == "sku: 1\n" + text[900:1893]  # 1000 - len("sku: 1\n") chars
+    assert pieces[2] == "sku: 1\n" + text[1793:2500]
+
+
+@pytest.mark.parametrize(("max_chars", "overlap"), [(200, 0), (200, 150), (200, 199), (1000, 100)])
+def test_record_split_chunks_fit_max_chars_and_cover_text(max_chars, overlap):
+    text = "".join(chr(0xAC00 + i) for i in range(3000))  # unique chars: find() is exact
+    ch = {"strategy": "record_split", "max_chars": max_chars, "overlap": overlap}
+    ch["record_template"] = "{t}"
+    prefix = "sku: 1\n"
+    pieces = chunker.chunk_record({"_id": "1", "t": text}, "1", ch, {"id_field": "sku"})
+    assert all(len(p) <= max_chars for p in pieces)
+    assert all(p.startswith(prefix) for p in pieces[1:]) and pieces[-1].endswith(text[-5:])
+    covered = set(range(len(pieces[0])))
+    for p in pieces[1:]:
+        start = text.find(p.removeprefix(prefix))
+        covered |= set(range(start, start + len(p) - len(prefix)))
+    assert covered == set(range(len(text)))
 
 
 def test_field_group():

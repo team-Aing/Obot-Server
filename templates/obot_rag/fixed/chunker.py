@@ -14,28 +14,30 @@ def render_template(template: str, record: dict) -> str:
     return PLACEHOLDER.sub(sub, template)
 
 
-def _prefix(record: dict, record_id: str, config: dict) -> str:
+def _prefix(record_id: str, config: dict) -> str:
     return f"{config.get('id_field') or '_id'}: {record_id}\n"
 
 
 def _split(text: str, prefix: str, max_chars: int, overlap: int) -> list[str]:
+    """Overlapping windows; later pieces carry the id prefix and still fit max_chars."""
     if len(text) <= max_chars:
         return [text]
-    step = max(1, max_chars - overlap)
-    pieces = []
-    for n, start in enumerate(range(0, len(text), step)):
-        piece = text[start : start + max_chars]
-        pieces.append(piece if n == 0 else prefix + piece)
-        if start + max_chars >= len(text):
-            break
-    return pieces
+    width = max(1, max_chars - len(prefix))
+    step = max(1, width - overlap)
+    pieces = [text[:max_chars]]
+    start = max(1, max_chars - overlap)
+    while True:
+        pieces.append(prefix + text[start : start + width])
+        if start + width >= len(text):
+            return pieces
+        start += step
 
 
 def chunk_record(record: dict, record_id: str, chunking: dict, config: dict) -> list[str]:
     strategy = chunking.get("strategy", "record")
     max_chars = chunking.get("max_chars", 1000)
     overlap = chunking.get("overlap", 0)
-    prefix = _prefix(record, record_id, config)
+    prefix = _prefix(record_id, config)
     if strategy == "field_group":
         texts = []
         for field in config.get("text_fields") or []:
