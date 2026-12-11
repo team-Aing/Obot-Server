@@ -103,7 +103,8 @@ def test_search_chat_returns_answer_and_sources(tmp_path, monkeypatch):
     _keys(monkeypatch)
     fake = Fake()
     client, _ = _serve(tmp_path, fake)
-    r = _ask(client, "/obot/rag/products/chat", history=[{"role": "user", "content": "hi"}])
+    history = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]
+    r = _ask(client, "/obot/rag/products/chat", history=history)
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["answer"] == "ANSWER"
@@ -112,7 +113,7 @@ def test_search_chat_returns_answer_and_sources(tmp_path, monkeypatch):
     assert all(isinstance(s["score"], float) for s in body["sources"])
     sent = fake.answers[0]
     assert sent["system"].strip() and "[document: products" in sent["messages"][-1]["content"]
-    assert sent["messages"][0] == {"role": "user", "content": "hi"}
+    assert sent["messages"][:2] == history
 
 
 def test_aggregate_chat_uses_sql(tmp_path, monkeypatch):

@@ -8,6 +8,7 @@ import httpx
 from .. import embed_client
 
 JSON_INSTRUCTION = "Reply with a single JSON object only, without any other text."
+MAX_TOKENS = 1024  # caps answer cost per call, shared by every provider
 
 
 class LLMError(Exception):

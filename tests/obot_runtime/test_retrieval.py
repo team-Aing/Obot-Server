@@ -208,7 +208,7 @@ def test_adapter_requests(tmp_path, monkeypatch):
     assert str(r.url) == "https://api.anthropic.com/v1/messages"
     assert r.headers["x-api-key"] == KEY and r.headers["anthropic-version"] == "2023-06-01"
     body = json.loads(r.content)
-    assert body["model"] == "claude-sonnet-5-5" and body["max_tokens"] == 2048
+    assert body["model"] == "claude-sonnet-5-5" and body["max_tokens"] == 1024
     assert "JSON" in body["system"] and body["messages"] == msgs
     monkeypatch.delenv("ANTHROPIC_API_KEY")
 
@@ -221,6 +221,7 @@ def test_adapter_requests(tmp_path, monkeypatch):
     assert r.headers["authorization"] == f"Bearer {KEY}"
     body = json.loads(r.content)
     assert body["model"] == "gpt-5-mini" and body["response_format"] == {"type": "json_object"}
+    assert body["max_tokens"] == 1024
     assert body["messages"][0]["role"] == "system" and body["messages"][1:] == msgs
     monkeypatch.delenv("OPENAI_API_KEY")
 
@@ -231,6 +232,7 @@ def test_adapter_requests(tmp_path, monkeypatch):
     assert str(seen[0].url) == "https://obot.test/llm/v1/chat/completions"
     body = json.loads(seen[0].content)
     assert body["model"] == "custom-model" and "response_format" not in body
+    assert body["max_tokens"] == 1024
 
     _, m.embed_client.TRANSPORT = _capture({"error": KEY}, status=500)
     with pytest.raises(m.llm.LLMError) as e:
@@ -294,3 +296,56 @@ def test_answer_appends_only_display_fields_missing_from_chunk_text(tmp_path):
     hit = SimpleNamespace(doc_slug="pets", record_id="a", chunk_i=0)
     m.generator.answer(llm, "sys", "q", [hit], {"pets": doc}, [])
     assert "[document: pets | id: a]\nname: Rex\ntag: good boy\n\nQuestion: q" in sent[0]
+
+
+def _answer_prompt(m, record, chunk_text, display_fields):
+    sent = []
+    llm = SimpleNamespace(chat=lambda system, messages: sent.append(messages[-1]["content"]))
+    doc = SimpleNamespace(
+        config={"display_fields": display_fields},
+        records=[{"_id": "a", **record}],
+        chunks=[{"text": chunk_text}],
+    )
+    hit = SimpleNamespace(doc_slug="pets", record_id="a", chunk_i=0)
+    m.generator.answer(llm, "sys", "q", [hit], {"pets": doc}, [])
+    return sent[0]
+
+
+def test_extra_fields_match_whole_lines_and_truncate(tmp_path):
+    m, _ = _mods(tmp_path, {"pets": ("pets.json", [{"id": "a", "name": "Rex"}])})
+    prompt = _answer_prompt(m, {"name": "Rex", "age": 5}, "name: Rex\nnote: age 5", ["name", "age"])
+    assert "note: age 5\nage: 5\n" in prompt and prompt.count("name: Rex") == 1
+    prompt = _answer_prompt(m, {"bio": "b" * 30000}, "name: Rex", ["bio"])
+    assert f"bio: {'b' * 500}\n" in prompt and len(prompt) < 1000
+
+
+def test_sql_answer_caps_rows(tmp_path):
+    m, _ = _mods(tmp_path, {"d": ("d.json", KO)})
+    sent = []
+    llm = SimpleNamespace(chat=lambda system, messages: sent.append(messages[-1]["content"]))
+    rows = [{"id": i, "body": "x" * 30000} for i in range(100)]
+    m.generator.sql_answer(llm, "sys", "q?", "SELECT 1", rows, [])
+    assert len(sent[0]) < 10000 and "…(truncated)" in sent[0] and "x" * 201 not in sent[0]
+    m.generator.sql_answer(llm, "sys", "q?", "SELECT 1", [{"n": 1}], [])
+    assert '[{"n": 1}]' in sent[1] and "truncated" not in sent[1]
+
+
+def test_anthropic_normalizes_turns(tmp_path, monkeypatch):
+    m, _ = _mods(tmp_path, {"d": ("d.json", KO)})
+    seen, m.embed_client.TRANSPORT = _capture({"content": [{"type": "text", "text": "ok"}]})
+    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
+    msgs = [
+        {"role": "assistant", "content": "a0"},
+        {"role": "user", "content": "u1"},
+        {"role": "user", "content": "u2"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "assistant", "content": "a2"},
+        {"role": "user", "content": "u3"},
+    ]
+    m.llm.create({}).chat("sys", msgs)
+    assert json.loads(seen[0].content)["messages"] == [
+        {"role": "user", "content": "u1\n\nu2"},
+        {"role": "assistant", "content": "a1\n\na2"},
+        {"role": "user", "content": "u3"},
+    ]
+    assert msgs[1] == {"role": "user", "content": "u1"}
