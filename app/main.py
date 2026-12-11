@@ -13,6 +13,8 @@ from app.config import require_database_url
 from app.db import get_session
 from app.errors import ErrorRes, error_response, install_error_handlers
 from app.routers import admin, rags
+from app.routers.auth import router as auth_router
+from app.routers.users import router as users_router
 
 
 @asynccontextmanager
@@ -26,6 +28,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 def create_app() -> FastAPI:
     app = FastAPI(title="OBot Server", lifespan=lifespan)
     install_error_handlers(app)
+    app.include_router(auth_router)
+    app.include_router(users_router)
     app.include_router(admin.router)
     app.include_router(rags.router)
 

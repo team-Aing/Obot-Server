@@ -9,13 +9,13 @@ dependencies = [
     "asyncmy>=0.3.0",
     "cryptography>=51.0.1",
     "fastapi>=0.167.0",
+    "httpx>=0.29.0",
     "sqlalchemy[asyncio]>=2.1.10",
 ]
 
 [dependency-groups]
 dev = [
     "aiosqlite>=0.22.1",
-    "httpx>=0.29.0",
     "pytest>=8",
     "pytest-asyncio>=0.24",
     "ruff>=0.8",

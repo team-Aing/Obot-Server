@@ -69,6 +69,28 @@ async def require_admin(user: User = Depends(current_user)) -> User:
     return user
 
 
+async def optional_session(
+    request: Request, db: AsyncSession = Depends(get_session)
+) -> UserSession | None:
+    """Session if the cookie is valid; None otherwise (no error raised)."""
+    token = request.cookies.get(get_settings().session_cookie)
+    if not token:
+        return None
+    sess = await db.get(UserSession, hash_token(token))
+    if sess is None or sess.expires_at <= utcnow():
+        return None
+    return sess
+
+
+async def optional_user(
+    sess: UserSession | None = Depends(optional_session),
+    db: AsyncSession = Depends(get_session),
+) -> User | None:
+    if sess is None:
+        return None
+    return await db.get(User, sess.user_id)
+
+
 async def get_owned_rag(db: AsyncSession, rag_id: str, user: User) -> Rag:
     """§4.3: another user's RAG is indistinguishable from a missing one (404)."""
     rag = await db.get(Rag, rag_id)
