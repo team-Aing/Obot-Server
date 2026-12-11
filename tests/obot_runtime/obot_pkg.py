@@ -9,11 +9,10 @@ from types import SimpleNamespace
 import numpy as np
 
 from app.templating import (
-    assign_ids,
     build_index_files,
-    chunk_records,
     default_slots,
     fixed_files,
+    prepare_index,
     render_bot,
     render_document,
 )
@@ -41,15 +40,13 @@ def build_package(
         slots = default_slots(records, filename)
         for k, v in render_document(slug, filename, slots, OBOT_URL).items():
             files[k] = v.encode()
-        vectors = None
-        if mode == "obot":
-            n = len(chunk_records(assign_ids(records, slots.config.id_field), slots))
-            vectors = fake_vectors(slug, n, dim)
+        recs, chunks = prepare_index(records, slots)
+        vectors = fake_vectors(slug, len(chunks), dim) if mode == "obot" else None
         files.update(
             build_index_files(
                 slug,
-                records,
-                slots,
+                recs,
+                chunks,
                 mode,
                 MODEL if mode == "obot" else None,
                 vectors,

@@ -325,10 +325,16 @@ def _jsonl(rows: list[dict]) -> bytes:
     return "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows).encode()
 
 
+def prepare_index(records: list[dict], slots: DocSlots) -> tuple[list[dict], list[dict]]:
+    """Records with `_id` and their chunks: the one chunking path for embedding and files."""
+    recs = assign_ids(records, slots.config.id_field)
+    return recs, chunk_records(recs, slots)
+
+
 def build_index_files(
     doc_slug: str,
-    records: list[dict],
-    slots: DocSlots,
+    recs: list[dict],
+    chunks: list[dict],
     mode: Literal["obot", "user"],
     model: str | None,
     vectors: np.ndarray | None,
@@ -339,8 +345,6 @@ def build_index_files(
         raise ValueError("vectors are required in obot mode and not allowed in user mode")
     if mode == "obot" and not model:
         raise ValueError("model is required in obot mode")
-    recs = assign_ids(records, slots.config.id_field)
-    chunks = chunk_records(recs, slots)
     chunks_bytes = _jsonl(chunks)
     base = f"obot_rag/data/{doc_slug}"
     files = {f"{base}/records.jsonl": _jsonl(recs), f"{base}/chunks.jsonl": chunks_bytes}

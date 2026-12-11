@@ -14,6 +14,7 @@ from app.templating import (
     chunk_records,
     default_slots,
     fixed_files,
+    prepare_index,
     render_bot,
     render_document,
 )
@@ -77,13 +78,28 @@ def test_prompt_md_contains_rules_and_slots():
     assert "{{" not in text and "{%" not in text
 
 
+def _build(slug, records, slots, *args, **kwargs):
+    recs, chunks = prepare_index(records, slots)
+    return build_index_files(slug, recs, chunks, *args, **kwargs)
+
+
+def test_build_index_files_writes_the_given_chunks():
+    recs, chunks = prepare_index(RECORDS, _slots())
+    assert [r["_id"] for r in recs] == ["a", "b", "c"] and len(chunks) == 3
+    f = build_index_files("doc", recs, chunks[:2], "obot", "m", _vecs(2))
+    m = json.loads(f["obot_rag/data/doc/manifest.json"])
+    assert m["chunk_count"] == 2 and len(f["obot_rag/data/doc/chunks.jsonl"].splitlines()) == 2
+    with pytest.raises(ValueError, match="shape"):
+        build_index_files("doc", recs, chunks, "obot", "m", _vecs(2))
+
+
 def _vecs(n, dim=4):
     return np.random.default_rng(0).normal(size=(n, dim)) * 5
 
 
 def test_index_obot_mode():
     s = _slots()
-    f = build_index_files("doc", RECORDS, s, "obot", "obot-embed-v1", _vecs(3))
+    f = _build("doc", RECORDS, s, "obot", "obot-embed-v1", _vecs(3))
     b = "obot_rag/data/doc/"
     m = json.loads(f[b + "manifest.json"])
     arr = np.load(io.BytesIO(f[b + m["shards"][0]["file"]]), allow_pickle=False)
@@ -105,7 +121,7 @@ def test_index_shards_split():
     limit = 128 + 8 * 2  # 2 rows (8 bytes each) per shard
     recs = [{"id": str(i), "name": "x"} for i in range(5)]
     s = default_slots(recs, "f")
-    f = build_index_files("doc", recs, s, "obot", "m", _vecs(5), shard_bytes=limit)
+    f = _build("doc", recs, s, "obot", "m", _vecs(5), shard_bytes=limit)
     m = json.loads(f["obot_rag/data/doc/manifest.json"])
     assert len(m["shards"]) == 3 and sum(x["rows"] for x in m["shards"]) == m["chunk_count"] == 5
     for x in m["shards"]:
@@ -114,7 +130,7 @@ def test_index_shards_split():
 
 
 def test_index_user_mode():
-    f = build_index_files("doc", RECORDS, _slots(), "user", None, None)
+    f = _build("doc", RECORDS, _slots(), "user", None, None)
     assert not any(k.endswith(".npy") for k in f)
     m = json.loads(f["obot_rag/data/doc/manifest.json"])
     assert m["shards"] == [] and m["dim"] is None and m["embedding_model"] is None
@@ -122,14 +138,14 @@ def test_index_user_mode():
 
 def test_index_vectors_rejected_in_user_mode_and_required_in_obot():
     with pytest.raises(ValueError):
-        build_index_files("d", RECORDS, _slots(), "user", None, _vecs(3))
+        _build("d", RECORDS, _slots(), "user", None, _vecs(3))
     with pytest.raises(ValueError):
-        build_index_files("d", RECORDS, _slots(), "obot", "m", None)
+        _build("d", RECORDS, _slots(), "obot", "m", None)
 
 
 def test_chunks_jsonl_equals_chunk_records():
     s = _slots()
-    f = build_index_files("doc", RECORDS, s, "user", None, None)
+    f = _build("doc", RECORDS, s, "user", None, None)
     lines = f["obot_rag/data/doc/chunks.jsonl"].decode().splitlines()
     expected = chunk_records(assign_ids(RECORDS, s.config.id_field), s)
     assert [json.loads(x) for x in lines] == expected
@@ -137,12 +153,12 @@ def test_chunks_jsonl_equals_chunk_records():
 
 def test_index_rejects_missing_model_and_non_finite_vectors():
     with pytest.raises(ValueError):
-        build_index_files("d", RECORDS, _slots(), "obot", "", _vecs(3))
+        _build("d", RECORDS, _slots(), "obot", "", _vecs(3))
     for bad in (np.nan, np.inf):
         v = _vecs(3)
         v[0, 0] = bad
         with pytest.raises(ValueError):
-            build_index_files("d", RECORDS, _slots(), "obot", "m", v)
+            _build("d", RECORDS, _slots(), "obot", "m", v)
 
 
 @pytest.mark.parametrize(
@@ -181,7 +197,7 @@ def test_slugs_must_be_kebab_case(bad):
     with pytest.raises(ValueError, match="slug"):
         render_document(bad, "f.json", _slots(), "https://o.example")
     with pytest.raises(ValueError, match="slug"):
-        build_index_files(bad, RECORDS, _slots(), "user", None, None)
+        _build(bad, RECORDS, _slots(), "user", None, None)
     with pytest.raises(ValueError, match="slug"):
         render_bot(bad, ["doc"], "t", "ko", "p")
     with pytest.raises(ValueError, match="slug"):
