@@ -27,6 +27,8 @@ KEY_LIKE = re.compile(
 _JINJA = ("{{", "{%", "{#")
 _SQL = re.compile(r"\bselect\b.*\bfrom\b", re.I | re.S)
 _NUMERIC_RATIO = 0.95
+_ID_NAME = re.compile(r"(?:^|[_\- ])id$", re.I)
+_ID_CAMEL = re.compile(r"[a-z0-9](?:Id|ID)$")
 
 
 class ConfigSlots(BaseModel):
@@ -171,7 +173,7 @@ def default_slots(records: list[dict], filename: str) -> DocSlots:
         (
             f
             for f in fields
-            if f.lower().endswith("id")
+            if (_ID_NAME.search(f) or _ID_CAMEL.search(f))
             and all(r.get(f) is not None for r in records)
             and len({str(r[f]) for r in records}) == len(records)
         ),

@@ -250,3 +250,9 @@ def test_default_id_case_insensitive(field):
     r = [{field: 1, "n": "a"}, {field: 2, "n": "b"}]
     assert t.default_slots(r, "f").config.id_field == field
     assert t.default_slots([{field: 1}, {field: None}], "f").config.id_field is None
+
+
+@pytest.mark.parametrize("field", ["paid", "valid", "android", "Paid", "PAID"])
+def test_default_id_rejects_words_ending_in_id(field):
+    r = [{field: 1, "n": "a"}, {field: 2, "n": "b"}]
+    assert t.default_slots(r, "f").config.id_field is None
