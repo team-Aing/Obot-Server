@@ -80,7 +80,9 @@ def test_cosine_blocks_match_full_product(tmp_path):
     q = rng.normal(size=6).astype(np.float32)
     out = m.retriever._cosine(mat, q, block=7)
     assert out.dtype == np.float32
-    assert np.allclose(out, mat.astype(np.float32) @ q, rtol=1e-6)
+    assert np.allclose(
+        out, mat.astype(np.float32) @ q, rtol=1e-5, atol=1e-6
+    )  # BLAS sum order varies
 
 
 def test_rrf_fuses_and_reports_cosine(tmp_path, monkeypatch):
