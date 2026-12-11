@@ -264,6 +264,11 @@ def render_document(
 def render_bot(
     bot_slug: str, doc_slugs: list[str], tone: str, language: str, system_prompt: str
 ) -> dict[str, str]:
+    for v in (bot_slug, tone, language, *doc_slugs):
+        if "\n" in v or "\r" in v or "---" in v:
+            raise ValueError("front-matter values must not contain a newline or '---'")
+    if any("," in d for d in doc_slugs):
+        raise ValueError("document slugs must not contain a comma")
     text = _ENV.get_template("bot.md.j2").render(
         slug=bot_slug,
         documents=doc_slugs,
@@ -293,6 +298,8 @@ def build_index_files(
 ) -> dict[str, bytes]:
     if (mode == "obot") != (vectors is not None):
         raise ValueError("vectors are required in obot mode and not allowed in user mode")
+    if mode == "obot" and not model:
+        raise ValueError("model is required in obot mode")
     recs = assign_ids(records, slots.config.id_field)
     chunks = chunk_records(recs, slots)
     chunks_bytes = _jsonl(chunks)
@@ -304,6 +311,8 @@ def build_index_files(
     if vectors is not None:
         if vectors.ndim != 2 or vectors.shape[0] != len(chunks):
             raise ValueError("vectors must have shape (len(chunks), dim)")
+        if not np.isfinite(vectors).all():
+            raise ValueError("vectors contain NaN or inf")
         dim = int(vectors.shape[1])
         v = vectors.astype(np.float32)
         norms = np.linalg.norm(v, axis=1, keepdims=True)

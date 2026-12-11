@@ -127,10 +127,38 @@ def test_index_vectors_rejected_in_user_mode_and_required_in_obot():
         build_index_files("d", RECORDS, _slots(), "obot", "m", None)
 
 
-def test_chunk_records_matches_index():
+def test_chunks_jsonl_equals_chunk_records():
     s = _slots()
-    chunks = chunk_records(assign_ids(RECORDS, s.config.id_field), s)
-    assert [c["record_id"] for c in chunks] == ["a", "b", "c"]
+    f = build_index_files("doc", RECORDS, s, "user", None, None)
+    lines = f["obot_rag/data/doc/chunks.jsonl"].decode().splitlines()
+    expected = chunk_records(assign_ids(RECORDS, s.config.id_field), s)
+    assert [json.loads(x) for x in lines] == expected
+
+
+def test_index_rejects_missing_model_and_non_finite_vectors():
+    with pytest.raises(ValueError):
+        build_index_files("d", RECORDS, _slots(), "obot", "", _vecs(3))
+    for bad in (np.nan, np.inf):
+        v = _vecs(3)
+        v[0, 0] = bad
+        with pytest.raises(ValueError):
+            build_index_files("d", RECORDS, _slots(), "obot", "m", v)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("b\nx", ["a"], "t", "ko"),
+        ("b", ["a"], "t---", "ko"),
+        ("b", ["a"], "t", "k\no"),
+        ("b", ["a\n"], "t", "ko"),
+        ("b", ["a---b"], "t", "ko"),
+        ("b", ["a,b"], "t", "ko"),
+    ],
+)
+def test_render_bot_rejects_header_injection(args):
+    with pytest.raises(ValueError):
+        render_bot(*args, "p")
 
 
 def test_render_bot_header():
