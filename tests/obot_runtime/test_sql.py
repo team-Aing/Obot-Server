@@ -219,3 +219,55 @@ def test_common_queries_still_allowed(tmp_path):
     assert db.run("SELECT date('2026-12-11 10:00') AS d, upper(name) AS u FROM \"d\" LIMIT 1") == [
         {"d": "2026-12-11", "u": "X"}
     ]
+
+
+def _restricted(db):
+    """What Python 3.10 (no Connection.setlimit) gets: the wrapper plus one SELECT core."""
+    db._max_selects = 2
+    return db
+
+
+def _kary_chain(k: int, levels: int) -> str:
+    sql = 'SELECT "name" AS x FROM "d"'
+    for _ in range(levels):
+        sql = f"SELECT {' || '.join(['x'] * k)} AS x FROM ({sql})"  # noqa: S608
+    return sql
+
+
+def test_restricted_mode_allows_only_flat_queries(tmp_path):
+    rows = [{"id": "a", "name": "n", "price": 1}, {"id": "b", "name": "m", "price": 2}]
+    m, db = _db(tmp_path, {"d": ("d.json", rows)})
+    _restricted(db)
+    for sql in (
+        "WITH w AS (SELECT 1 AS x) SELECT x FROM w",
+        'SELECT n FROM (SELECT COUNT(*) AS n FROM "d")',
+        'SELECT RANK() OVER (ORDER BY "price") AS r FROM "d"',  # SQLite adds a subquery
+        _kary_chain(30, 4),
+    ):
+        with pytest.raises(m.sql_agent.SQLError):
+            db.run(sql)
+    flat = 'SELECT "name", COUNT(*) AS c FROM "d" GROUP BY "name" ORDER BY "name"'
+    assert db.run(flat) == [{"name": "m", "c": 1}, {"name": "n", "c": 1}]
+    prompt = db.prompt()
+    assert "no CTEs, subqueries or window functions" in prompt
+    assert "count" in prompt and "rank" not in prompt
+
+
+def test_sql_length_cap(tmp_path):
+    m, db = _db(tmp_path, {"d": ("d.json", NUM)})
+    with pytest.raises(m.sql_agent.SQLError, match="4000"):
+        db.run('SELECT "name" FROM "d" WHERE "name" = \'' + "x" * 4000 + "'")
+
+
+def test_window_functions_allowed(tmp_path):
+    m, db = _db(tmp_path, {"d": ("d.json", NUM)})
+    sql = 'SELECT "id", RANK() OVER (ORDER BY "price" DESC) AS r FROM "d" WHERE "price" > 0'
+    assert db.run(sql) == [{"id": "a", "r": 1}, {"id": "a", "r": 2}]
+
+
+def test_prompt_lists_allowed_functions(tmp_path):
+    m, db = _db(tmp_path, {"d": ("d.json", NUM)})
+    prompt = db.prompt()
+    assert prompt.startswith("You write one SQLite")
+    assert "Allowed functions: " + ", ".join(sorted(m.sql_agent._ALLOWED_FUNCTIONS)) in prompt
+    assert "row_number" in prompt and "no CTEs" not in prompt

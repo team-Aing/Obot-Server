@@ -12,14 +12,16 @@ MAX_ROWS = 100
 SAMPLE_ROWS = 3
 TIMEOUT_S = 5.0
 MAX_LENGTH = 1_000_000  # largest string/blob a query may build (Python >= 3.11 only)
+MAX_SQL_CHARS = 4000  # with flat queries, string growth is bounded by SQL length
 _ALLOWED = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION}
 
 SYSTEM_PROMPT = (
     "You write one SQLite SELECT query that answers a question about the given tables.\n"
     "- Use only the given tables and columns; quote every identifier with double quotes.\n"
     "- Read only: a single statement.\n"
-    'Reply with JSON only: {"sql": "SELECT ..."}.'
 )
+_REPLY_FORMAT = 'Reply with JSON only: {"sql": "SELECT ..."}.'
+_FLAT_ONLY = "- One flat SELECT: no CTEs, subqueries or window functions.\n"
 
 
 class SQLError(Exception):
@@ -47,6 +49,11 @@ def _text(v):
     return v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
 
 
+# Window functions return existing values; SQLite runs them as a subquery.
+_WINDOW_FUNCTIONS = {
+    *("row_number", "rank", "dense_rank", "percent_rank", "cume_dist", "ntile"),
+    *("lag", "lead", "first_value", "last_value"),
+}
 # Allowlist, not denylist: anything that can build large strings (replace, printf,
 # group_concat, json_*, hex, zeroblob, char, ...) is refused at prepare time.
 _ALLOWED_FUNCTIONS = {
@@ -54,8 +61,10 @@ _ALLOWED_FUNCTIONS = {
     *("length", "lower", "upper", "substr", "substring", "trim", "ltrim", "rtrim", "instr"),
     *("coalesce", "ifnull", "nullif", "iif", "typeof", "like", "glob"),
     *("date", "time", "datetime", "julianday", "strftime"),
+    *_WINDOW_FUNCTIONS,
 }
 MAX_SELECTS = 8  # SELECT cores per statement; bounds non-recursive `x || x` CTE doubling
+FLAT_SELECTS = 2  # the run() wrapper plus one SELECT core
 
 
 class Database:
@@ -70,13 +79,22 @@ class Database:
         # Lock down only after loading: the loader itself needs CREATE/INSERT.
         self._conn.execute("PRAGMA query_only = ON")
         self._conn.set_authorizer(self._authorize)
+        # Python 3.10 (EOL Oct 2026) has no setlimit: trade subqueries for a memory bound.
+        self._max_selects = MAX_SELECTS if hasattr(self._conn, "setlimit") else FLAT_SELECTS
         if hasattr(self._conn, "setlimit"):
             self._conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_LENGTH)
+
+    def prompt(self) -> str:
+        """System prompt for the SQL writer, matching what this database will accept."""
+        flat = self._max_selects == FLAT_SELECTS
+        allowed = _ALLOWED_FUNCTIONS - _WINDOW_FUNCTIONS if flat else _ALLOWED_FUNCTIONS
+        functions = f"- Allowed functions: {', '.join(sorted(allowed))}.\n"
+        return SYSTEM_PROMPT + functions + (_FLAT_ONLY if flat else "") + _REPLY_FORMAT
 
     def _authorize(self, action, _arg1=None, name=None, *_):
         if action == sqlite3.SQLITE_SELECT:
             self._selects += 1
-            if self._selects > MAX_SELECTS:
+            if self._selects > self._max_selects:
                 return sqlite3.SQLITE_DENY
         if action == sqlite3.SQLITE_FUNCTION:
             ok = str(name).lower() in _ALLOWED_FUNCTIONS
@@ -108,6 +126,8 @@ class Database:
 
     def run(self, sql: str) -> list:
         sql = sql.strip().removesuffix(";").strip()
+        if len(sql) > MAX_SQL_CHARS:
+            raise SQLError(f"query is longer than {MAX_SQL_CHARS} chars")
         with self._lock:
             deadline = time.monotonic() + TIMEOUT_S
             self._selects = 0
@@ -142,7 +162,7 @@ def query(llm, question: str, db: Database):
         {"role": "user", "content": f"{db.describe()}\n\nQuestion: {question}"},
     ]
     for attempt in range(2):
-        reply = llm.chat(SYSTEM_PROMPT, messages, json_mode=True)
+        reply = llm.chat(db.prompt(), messages, json_mode=True)
         try:
             sql = json.loads(strip_code_fence(reply))["sql"]
             if not isinstance(sql, str):
