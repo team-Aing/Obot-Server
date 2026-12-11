@@ -57,6 +57,17 @@ def _require_ready(docs: list) -> None:
         raise HTTPException(503, "obot index is warming up")
 
 
+def _sources(hits: list) -> list:
+    return [
+        {
+            "document": DOCS[h.doc_slug].config.get("document"),
+            "record_id": h.record_id,
+            "score": h.score,
+        }
+        for h in hits
+    ]
+
+
 def _row_sources(docs: list, rows: list) -> list:
     """Records an SQL answer read, by `_id`; a bot's rows can't be tied to one document."""
     if len(docs) != 1:
@@ -103,15 +114,7 @@ def _chat(key: tuple, docs: list, system: str, req: ChatRequest) -> dict:
         raise HTTPException(502, "embedding request failed") from None
     except IndexLoadError as e:  # query dim differs from the index (messages are key-free)
         raise HTTPException(503, str(e)) from None
-    sources = [
-        {
-            "document": DOCS[h.doc_slug].config.get("document"),
-            "record_id": h.record_id,
-            "score": h.score,
-        }
-        for h in hits
-    ]
-    return {"answer": text, "sources": sources}
+    return {"answer": text, "sources": _sources(hits)}
 
 
 @router.post("/obot/rag/{doc_slug}/chat")

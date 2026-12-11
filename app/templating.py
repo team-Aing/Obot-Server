@@ -126,11 +126,20 @@ def _check_record_template(
         errors.append(f"chunking.record_template: record_split needs {{{id_field}}}")
 
 
-def validate_slots(slots: DocSlots, records: list[dict]) -> list[str]:
-    errors: list[str] = []
-    fields = set(record_fields(records))
-    c, ch, p, rt = slots.config, slots.chunking, slots.prompt, slots.routing
+def _check_id_field(id_field: str | None, fields: set, records: list[dict], errors: list[str]):
+    if id_field is None:
+        return
+    if id_field not in fields:
+        errors.append(f"config.id_field: unknown field {id_field!r}")
+        return
+    values = [r.get(id_field) for r in records]
+    if any(v is None for v in values):
+        errors.append(f"config.id_field: {id_field!r} has missing values")
+    elif len({str(v) for v in values}) != len(values):
+        errors.append(f"config.id_field: {id_field!r} has duplicate values")
 
+
+def _check_config(c: ConfigSlots, fields: set, records: list[dict], errors: list[str]) -> None:
     for name in ("text_fields", "numeric_fields", "filter_fields", "display_fields"):
         for f in getattr(c, name):
             if f not in fields:
@@ -138,20 +147,14 @@ def validate_slots(slots: DocSlots, records: list[dict]) -> list[str]:
     for f in c.numeric_fields:
         if f in fields and _numeric_share(f, records) < _NUMERIC_RATIO:
             errors.append(f"config.numeric_fields: {f!r} is less than 95% numeric")
-
-    if c.id_field is not None:
-        if c.id_field not in fields:
-            errors.append(f"config.id_field: unknown field {c.id_field!r}")
-        else:
-            values = [r.get(c.id_field) for r in records]
-            if any(v is None for v in values):
-                errors.append(f"config.id_field: {c.id_field!r} has missing values")
-            elif len({str(v) for v in values}) != len(values):
-                errors.append(f"config.id_field: {c.id_field!r} has duplicate values")
-
+    _check_id_field(c.id_field, fields, records, errors)
     if not 3 <= c.default_top_k <= 20:
         errors.append("config.default_top_k: must be between 3 and 20")
 
+
+def _check_chunking(
+    ch: ChunkingSlots, id_field: str | None, fields: set, records: list[dict], errors: list[str]
+) -> None:
     if not 200 <= ch.max_chars <= 4000:
         errors.append("chunking.max_chars: must be between 200 and 4000")
     if not 0 <= ch.overlap < ch.max_chars:
@@ -159,8 +162,10 @@ def validate_slots(slots: DocSlots, records: list[dict]) -> list[str]:
     for name in chunker.PLACEHOLDER.findall(ch.record_template):
         if name not in fields:
             errors.append(f"chunking.record_template: unknown field {name!r}")
-    _check_record_template(ch, c.id_field, records, errors)
+    _check_record_template(ch, id_field, records, errors)
 
+
+def _check_prompt(p: PromptSlots, c: ConfigSlots, errors: list[str]) -> None:
     _check_prose("prompt.service_context", p.service_context, 500, errors)
     _check_prose("prompt.description", p.description, 1000, errors)
     _check_prose("prompt.aggregate_hint", p.aggregate_hint, 500, errors)
@@ -171,6 +176,8 @@ def validate_slots(slots: DocSlots, records: list[dict]) -> list[str]:
     for i, rule in enumerate(p.answer_rules):
         _check_prose(f"prompt.answer_rules[{i}]", rule, 200, errors)
 
+
+def _check_routing(rt: RoutingSlots, errors: list[str]) -> None:
     for name in ("search_examples", "aggregate_examples"):
         items = getattr(rt, name)
         if not 3 <= len(items) <= 8:
@@ -179,6 +186,15 @@ def validate_slots(slots: DocSlots, records: list[dict]) -> list[str]:
             _check_prose(f"routing.{name}[{i}]", s, 200, errors)
             if _SQL.search(s):
                 errors.append(f"routing.{name}[{i}]: must not contain SQL")
+
+
+def validate_slots(slots: DocSlots, records: list[dict]) -> list[str]:
+    errors: list[str] = []
+    fields = set(record_fields(records))
+    _check_config(slots.config, fields, records, errors)
+    _check_chunking(slots.chunking, slots.config.id_field, fields, records, errors)
+    _check_prompt(slots.prompt, slots.config, errors)  # doc_summary/query_task are prose too
+    _check_routing(slots.routing, errors)
     return errors
 
 

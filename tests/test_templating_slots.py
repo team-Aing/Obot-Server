@@ -298,3 +298,30 @@ def test_user_field_named_id_is_reserved():
         t.assign_ids(records, None)
     with pytest.raises(ValueError, match="field _id is reserved"):
         t.prepare_index(records, t.default_slots(records, "f.json"))
+
+
+def test_errors_keep_section_order():
+    def break_all(s):
+        s.config.text_fields, s.config.numeric_fields = ["nope"], ["name"]
+        s.config.id_field, s.config.default_top_k, s.config.doc_summary = "zzz", 2, "x" * 301
+        s.chunking.max_chars, s.chunking.overlap = 100, 100
+        s.chunking.record_template = "{bad} {{x}}"
+        s.prompt.service_context, s.prompt.answer_rules = "{{a}}", ["r"] * 11
+        s.routing.search_examples = ["select a from b"]
+
+    assert errs(break_all) == [
+        "config.text_fields: unknown field 'nope'",
+        "config.numeric_fields: 'name' is less than 95% numeric",
+        "config.id_field: unknown field 'zzz'",
+        "config.default_top_k: must be between 3 and 20",
+        "chunking.max_chars: must be between 200 and 4000",
+        "chunking.overlap: must be >= 0 and less than max_chars",
+        "chunking.record_template: unknown field 'bad'",
+        "chunking.record_template: unknown field 'x'",
+        "chunking.record_template: template syntax not allowed",
+        "prompt.service_context: template syntax not allowed",
+        "config.doc_summary: longer than 300 chars",
+        "prompt.answer_rules: at most 10 rules",
+        "routing.search_examples: needs 3 to 8 items",
+        "routing.search_examples[0]: must not contain SQL",
+    ]
