@@ -55,7 +55,16 @@ def _require_ready(docs: list) -> None:
         raise HTTPException(503, "obot index is warming up")
 
 
-def _aggregate(model, key: tuple, system: str, message: str, history: list) -> dict | None:
+def _row_sources(docs: list, rows: list) -> list:
+    """Records an SQL answer read, by `_id`; a bot's rows can't be tied to one document."""
+    if len(docs) != 1:
+        return []
+    ids = dict.fromkeys(str(r["_id"]) for r in rows if r.get("_id") is not None)
+    document = docs[0].config.get("document")
+    return [{"document": document, "record_id": i, "score": None} for i in ids]
+
+
+def _aggregate(model, key: tuple, docs: list, system: str, message: str, history: list):
     """SQL-backed answer, or None so the caller falls back to search."""
     try:
         result = sql_agent.query(model, message, DBS[key])
@@ -65,7 +74,7 @@ def _aggregate(model, key: tuple, system: str, message: str, history: list) -> d
         return None
     sql, rows = result
     text = generator.sql_answer(model, system, message, sql, rows, history)
-    return {"answer": text, "sources": []}
+    return {"answer": text, "sources": _row_sources(docs, rows)}
 
 
 def _chat(key: tuple, docs: list, system: str, req: ChatRequest) -> dict:
@@ -77,7 +86,7 @@ def _chat(key: tuple, docs: list, system: str, req: ChatRequest) -> dict:
     history = [t.model_dump() for t in req.history]
     try:
         if query_router.route(model, req.message, docs) == "aggregate":
-            answer = _aggregate(model, key, system, req.message, history)
+            answer = _aggregate(model, key, docs, system, req.message, history)
             if answer is not None:
                 return answer
         top_k = req.top_k or max(int(d.config.get("default_top_k") or 5) for d in docs)

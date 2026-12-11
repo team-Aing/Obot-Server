@@ -357,3 +357,25 @@ def test_sql_error_in_aggregate_path_falls_back_to_search(tmp_path, monkeypatch)
     r = _ask(client, "/obot/rag/products/chat")
     assert r.status_code == 200, r.text
     assert r.json()["sources"]
+
+
+def test_aggregate_sources_come_from_row_ids(tmp_path, monkeypatch):
+    _keys(monkeypatch)
+    sql = (
+        'SELECT "_id" FROM "products" WHERE "price" > 100000 UNION ALL SELECT "_id" FROM "products"'
+    )
+    fake = Fake(route="aggregate", sql_replies=[sql])
+    client, _ = _serve(tmp_path, fake)
+    r = _ask(client, "/obot/rag/products/chat")
+    assert r.status_code == 200, r.text
+    assert r.json()["sources"] == [
+        {"document": "products.json", "record_id": rid, "score": None} for rid in ("p1", "p2", "p3")
+    ]
+
+
+def test_bot_aggregate_sources_empty(tmp_path, monkeypatch):
+    _keys(monkeypatch)
+    fake = Fake(route="aggregate", sql_replies=['SELECT "_id" FROM "stores"'])
+    client, _ = _serve(tmp_path, fake, docs=TWO, bots=BOTS)
+    r = _ask(client, "/obot/bots/helper/chat")
+    assert r.status_code == 200 and r.json()["sources"] == []
