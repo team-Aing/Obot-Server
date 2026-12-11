@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+storage/
+.obot_cache/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.git/
+.github/
+.claude/
+.agents/
+.codex/
+docs/
+*.md
