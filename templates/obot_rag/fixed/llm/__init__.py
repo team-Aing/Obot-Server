@@ -1,0 +1,58 @@
+"""LLM adapters over raw httpx. Error messages carry provider and status only, never keys."""
+
+import os
+import re
+
+import httpx
+
+from .. import embed_client
+
+JSON_INSTRUCTION = "Reply with a single JSON object only, without any other text."
+
+
+class LLMError(Exception):
+    pass
+
+
+def strip_code_fence(text: str) -> str:
+    """Remove a Markdown code fence wrapping the whole reply, if any."""
+    match = re.fullmatch(r"\s*```[\w-]*\s*\n(.*?)\n?\s*```\s*", text, re.DOTALL)
+    return match.group(1).strip() if match else text.strip()
+
+
+def post_json(provider: str, url: str, headers: dict, payload: dict) -> dict:
+    try:
+        with embed_client.make_client(60.0) as client:
+            r = client.post(url, json=payload, headers=headers)
+        r.raise_for_status()
+        return r.json()
+    except httpx.HTTPStatusError as e:
+        raise LLMError(f"{provider}: HTTP {e.response.status_code}") from None
+    except (httpx.HTTPError, httpx.InvalidURL) as e:
+        raise LLMError(f"{provider}: request failed ({type(e).__name__})") from None
+    except ValueError:
+        raise LLMError(f"{provider}: response is not JSON") from None
+
+
+_ORDER = (("ANTHROPIC_API_KEY", "claude"), ("OPENAI_API_KEY", "openai"), ("OBOT_LLM_KEY", "obot"))
+
+
+def provider_name():
+    return next((name for var, name in _ORDER if os.getenv(var)), None)
+
+
+def create(config: dict):
+    name = provider_name()
+    if name is None:
+        raise LLMError("no answer LLM key set")
+    if name == "claude":
+        from .anthropic import AnthropicClient
+
+        return AnthropicClient(os.environ["ANTHROPIC_API_KEY"])
+    if name == "openai":
+        from .openai import OpenAIClient
+
+        return OpenAIClient(os.environ["OPENAI_API_KEY"])
+    from .obot import OBotClient
+
+    return OBotClient(os.environ["OBOT_LLM_KEY"], str(config.get("obot_base_url", "")))

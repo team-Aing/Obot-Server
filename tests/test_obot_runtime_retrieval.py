@@ -1,0 +1,176 @@
+import importlib
+import json
+import math
+
+import httpx
+import numpy as np
+import pytest
+
+from tests.obot_pkg import build_package, import_fresh
+
+KEY = "k" + "ey-" + "abcdef123456"
+KO = [
+    {"id": "a", "name": "무선이어폰 노이즈캔슬링"},
+    {"id": "b", "name": "스마트 워치 심박수"},
+    {"id": "c", "name": "게이밍 마우스 RGB"},
+]
+
+
+def _mods(tmp_path, docs, transport=None):
+    build_package(tmp_path, docs)
+    m = import_fresh(tmp_path, transport)
+    for n in ("retriever", "generator", "llm"):
+        setattr(m, n, importlib.import_module(f"obot_rag.{n}"))
+    return m, m.loader.load_docs(tmp_path / "obot_rag")
+
+
+def _qtransport(vec):
+    def handler(request):
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": vec}]})
+
+    return httpx.MockTransport(handler)
+
+
+def _index(m, mat):
+    ix = m.store.Index(matrix=np.asarray(mat, dtype=np.float32))
+    ix.ready.set()
+    return ix
+
+
+def test_bm25_korean_without_spaces(tmp_path):
+    m, docs = _mods(tmp_path, {"d": ("d.json", KO)})
+    bm = m.retriever.BM25([c["text"] for c in docs["d"].chunks])
+    assert int(np.argmax(bm.scores("이어폰 추천"))) == 0
+    assert m.retriever.tokenize("Ab 이어폰") == ["ab", "이어폰", "이어", "어폰"]
+
+
+def test_rrf_fuses_and_reports_cosine(tmp_path, monkeypatch):
+    monkeypatch.setenv("OBOT_EMBED_KEY", KEY)
+    m, docs = _mods(tmp_path, {"d": ("d.json", KO)}, _qtransport([1.0, 0.0]))
+    doc = docs["d"]
+    # cosine order: 2 (0.8), 1 (0.6), 0 (0.0); BM25 order: 0 first, 1 and 2 score 0.
+    mat = [[0.0, 1.0], [0.6, 0.8], [0.8, 0.6]]
+    bm = m.retriever.BM25([c["text"] for c in doc.chunks])
+    q = "이어폰"
+    hits = m.retriever.search([(doc, _index(m, mat), bm)], q, 3)
+    cos = [c for c in (0.0, 0.6, 0.8)]
+    bms = bm.scores(q)
+    exp = {}
+    sparse = [i for i in np.argsort(-bms, kind="stable") if bms[i] > 0]
+    for ranking in (np.argsort(-np.array(cos), kind="stable"), sparse):
+        for r, i in enumerate(ranking, 1):
+            exp[int(i)] = exp.get(int(i), 0) + 1 / (60 + r)
+    assert [h.chunk_i for h in hits] == sorted(exp, key=exp.get, reverse=True)
+    for h in hits:
+        assert math.isclose(h.rrf, exp[h.chunk_i])
+        assert math.isclose(h.score, cos[h.chunk_i], abs_tol=1e-6)
+        assert h.record_id == doc.chunks[h.chunk_i]["record_id"] and h.doc_slug == "d"
+
+
+def test_search_across_two_docs_returns_both(tmp_path, monkeypatch):
+    monkeypatch.setenv("OBOT_EMBED_KEY", KEY)
+    m, docs = _mods(tmp_path, {"x": ("x.json", KO), "y": ("y.json", KO)}, _qtransport([1.0, 0.0]))
+    trio = []
+    for d in docs.values():
+        bm = m.retriever.BM25([c["text"] for c in d.chunks])
+        trio.append((d, _index(m, [[1, 0], [0, 1], [0, 1]]), bm))
+    hits = m.retriever.search(trio, "이어폰", 2)
+    assert {h.doc_slug for h in hits} == {"x", "y"}
+
+
+def test_search_dim_mismatch_names_doc(tmp_path, monkeypatch):
+    monkeypatch.setenv("OBOT_EMBED_KEY", KEY)
+    m, docs = _mods(tmp_path, {"d": ("d.json", KO)}, _qtransport([1.0, 0.0]))
+    bm = m.retriever.BM25([c["text"] for c in docs["d"].chunks])
+    with pytest.raises(m.loader.IndexLoadError, match="d"):
+        m.retriever.search([(docs["d"], _index(m, np.ones((3, 5))), bm)], "q", 2)
+
+
+def test_llm_pick_order(tmp_path, monkeypatch):
+    m, _ = _mods(tmp_path, {"d": ("d.json", KO)})
+    for k in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OBOT_LLM_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    with pytest.raises(m.llm.LLMError):
+        m.llm.create({})
+    assert m.llm.provider_name() is None
+    monkeypatch.setenv("OBOT_LLM_KEY", KEY)
+    assert m.llm.provider_name() == "obot"
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    assert m.llm.provider_name() == "openai"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
+    assert m.llm.provider_name() == "claude"
+    assert m.llm.strip_code_fence('```json\n{"a": 1}\n```') == '{"a": 1}'
+
+
+def _capture(reply, status=200):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(status, json=reply)
+
+    return seen, httpx.MockTransport(handler)
+
+
+def test_adapter_requests(tmp_path, monkeypatch):
+    m, _ = _mods(tmp_path, {"d": ("d.json", KO)})
+    cfg = {"obot_base_url": "https://obot.test/"}
+    msgs = [{"role": "user", "content": "hi"}]
+    monkeypatch.delenv("OBOT_LLM_MODEL", raising=False)
+
+    seen, m.embed_client.TRANSPORT = _capture(
+        {"content": [{"type": "text", "text": "```json\n{}\n```"}]}
+    )
+    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
+    assert m.llm.create(cfg).chat("sys", msgs, json_mode=True) == "{}"
+    r = seen[0]
+    assert str(r.url) == "https://api.anthropic.com/v1/messages"
+    assert r.headers["x-api-key"] == KEY and r.headers["anthropic-version"] == "2023-06-01"
+    body = json.loads(r.content)
+    assert body["model"] == "claude-sonnet-5-5" and body["max_tokens"] == 2048
+    assert "JSON" in body["system"] and body["messages"] == msgs
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+
+    oa = {"choices": [{"message": {"content": "ok"}}]}
+    seen, m.embed_client.TRANSPORT = _capture(oa)
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    assert m.llm.create(cfg).chat("sys", msgs, json_mode=True) == "ok"
+    r = seen[0]
+    assert str(r.url) == "https://api.openai.com/v1/chat/completions"
+    assert r.headers["authorization"] == f"Bearer {KEY}"
+    body = json.loads(r.content)
+    assert body["model"] == "gpt-5-mini" and body["response_format"] == {"type": "json_object"}
+    assert body["messages"][0]["role"] == "system" and body["messages"][1:] == msgs
+    monkeypatch.delenv("OPENAI_API_KEY")
+
+    seen, m.embed_client.TRANSPORT = _capture(oa)
+    monkeypatch.setenv("OBOT_LLM_KEY", KEY)
+    monkeypatch.setenv("OBOT_LLM_MODEL", "custom-model")
+    m.llm.create(cfg).chat("sys", msgs)
+    assert str(seen[0].url) == "https://obot.test/llm/v1/chat/completions"
+    body = json.loads(seen[0].content)
+    assert body["model"] == "custom-model" and "response_format" not in body
+
+    _, m.embed_client.TRANSPORT = _capture({"error": KEY}, status=500)
+    with pytest.raises(m.llm.LLMError) as e:
+        m.llm.create(cfg).chat("sys", msgs)
+    assert KEY not in str(e.value) and "500" in str(e.value)
+
+
+def test_history_truncated_to_10(tmp_path, monkeypatch):
+    m, docs = _mods(tmp_path, {"d": ("d.json", KO)})
+    sent = []
+
+    class Fake:
+        def chat(self, system, messages, json_mode=False):
+            sent.append(messages)
+            return "ans"
+
+    hist = [{"role": "user", "content": f"h{i}"} for i in range(15)]
+    hit = m.retriever.Hit("d", 0, "a", 0.5, 0.01)
+    assert m.generator.answer(Fake(), "sys", "q?", [hit], docs, hist) == "ans"
+    assert len(sent[0]) == 11 and sent[0][0]["content"] == "h5"
+    last = sent[0][-1]["content"]
+    assert "[document: d | id: a]" in last and "무선이어폰" in last and "q?" in last
+    m.generator.sql_answer(Fake(), "sys", "q?", "SELECT 1", [{"n": 1}], hist)
+    assert len(sent[1]) == 11 and "SELECT 1" in sent[1][-1]["content"]
