@@ -112,8 +112,16 @@ def _check_slug(slug: str) -> None:
         raise ValueError(f"invalid slug {slug!r}: use lowercase letters, digits and single '-'")
 
 
-def _check_record_template(ch: ChunkingSlots, id_field: str | None, errors: list[str]) -> None:
+def _too_long(records: list[dict], template: str, max_chars: int) -> bool:
+    return any(len(chunker.render_template(template, r)) > max_chars for r in records)
+
+
+def _check_record_template(
+    ch: ChunkingSlots, id_field: str | None, records: list[dict], errors: list[str]
+) -> None:
     _check_prose("chunking.record_template", ch.record_template, 2000, errors)
+    if ch.strategy == "record" and _too_long(records, ch.record_template, ch.max_chars):
+        errors.append("chunking.strategy: record produces chunks over max_chars; use record_split")
     if ch.strategy == "record_split" and id_field and f"{{{id_field}}}" not in ch.record_template:
         errors.append(f"chunking.record_template: record_split needs {{{id_field}}}")
 
@@ -153,7 +161,7 @@ def validate_slots(slots: DocSlots, records: list[dict]) -> list[str]:
     for name in chunker.PLACEHOLDER.findall(ch.record_template):
         if name not in fields:
             errors.append(f"chunking.record_template: unknown field {name!r}")
-    _check_record_template(ch, c.id_field, errors)
+    _check_record_template(ch, c.id_field, records, errors)
 
     _check_prose("prompt.service_context", p.service_context, 500, errors)
     _check_prose("prompt.description", p.description, 1000, errors)
@@ -184,8 +192,7 @@ def _safe_name(filename: str) -> str:
 
 
 def _default_strategy(records: list[dict], template: str, max_chars: int) -> Strategy:
-    too_long = any(len(chunker.render_template(template, r)) > max_chars for r in records)
-    return "record_split" if too_long else "record"
+    return "record_split" if _too_long(records, template, max_chars) else "record"
 
 
 def default_slots(records: list[dict], filename: str) -> DocSlots:

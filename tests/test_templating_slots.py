@@ -287,3 +287,14 @@ def test_default_long_records_use_record_split():
     prefix = len("id: a\n")
     assert len(chunks) > 30 and all(len(c["text"]) <= d.chunking.max_chars + prefix for c in chunks)
     assert t.default_slots(DEFAULT_CASES["csv"], "f").chunking.strategy == "record"
+
+
+def test_record_strategy_rejects_records_over_max_chars():
+    records = [{"id": "a", "body": "y" * 30000}, {"id": "b", "body": "short"}]
+    d = t.default_slots(records, "f.json")
+    d.chunking.strategy = "record"
+    assert t.validate_slots(d, records) == [
+        "chunking.strategy: record produces chunks over max_chars; use record_split"
+    ]
+    d.chunking.strategy = "field_group"
+    assert t.validate_slots(d, records) == []
