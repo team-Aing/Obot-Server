@@ -3,6 +3,7 @@
 import os
 from dataclasses import dataclass, field
 from functools import lru_cache
+from pathlib import Path
 
 
 def _csv(name: str) -> frozenset[str]:
@@ -39,6 +40,11 @@ class Settings:
     datagsm_userinfo_url: str = field(
         default_factory=lambda: os.environ.get("DATAGSM_USERINFO_URL", "")
     )
+    # Uploaded files and parsed records live on disk, never in MySQL (§3)
+    storage_dir: Path = field(
+        default_factory=lambda: Path(os.environ.get("STORAGE_DIR", "storage"))
+    )
+    max_upload_mb: int = field(default_factory=lambda: int(os.environ.get("MAX_UPLOAD_MB", "50")))
     # Frontend base URL for same-site cookie deployment (§4.2)
     frontend_base_url: str = field(
         default_factory=lambda: os.environ.get("FRONTEND_BASE_URL", "http://localhost:3000")

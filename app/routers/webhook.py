@@ -76,6 +76,9 @@ async def _on_pull_request(payload: dict, db_factory: async_sessionmaker[AsyncSe
 
         if merged:
             pr.status = "merged"
+            # clear only the folders this PR removed; later deletions stay pending
+            removed = set(pr.removed_slugs or [])
+            rag.deleted_slugs = [s for s in rag.deleted_slugs or [] if s not in removed]
 
             for doc_id in pr.doc_ids or []:
                 doc = await db.get(Document, doc_id)

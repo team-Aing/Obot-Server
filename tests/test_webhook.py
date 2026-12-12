@@ -405,3 +405,24 @@ async def test_installation_deleted_removes_row(webhook_client, db):
         select(GithubInstallation).where(GithubInstallation.installation_id == 888)
     )
     assert result.scalars().first() is None
+
+
+async def test_pr_merged_clears_deleted_slugs(webhook_client, db):
+    user = await make_user(db)
+    rag = await _make_rag(db, user.user_id)
+    rag.deleted_slugs = ["faq", "later"]
+    pr = await _make_pr(db, rag.rag_id, branch="obot/shop")
+    pr.removed_slugs = ["faq"]
+    await db.commit()
+    payload = {
+        "action": "closed",
+        "pull_request": {
+            "number": 1,
+            "head": {"ref": "obot/shop"},
+            "base": {"repo": {"full_name": "acme/shop"}},
+            "merged": True,
+        },
+    }
+    assert (await _post_webhook(webhook_client, payload, event="pull_request")).status_code == 204
+    await db.refresh(rag)
+    assert rag.deleted_slugs == ["later"]  # deleted after this PR's commit: still pending
