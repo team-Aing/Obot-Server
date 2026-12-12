@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import UploadFile
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app import keys
@@ -56,20 +56,15 @@ def quota_message() -> str:
     return f"문서 용량을 다 썼어요 (계정당 합계 최대 {get_settings().max_user_upload_mb}MB)"
 
 
-def _stored_size(doc: Document) -> int:
-    try:
-        return source_path(doc).stat().st_size
-    except FileNotFoundError:
-        return 0
-
-
 async def _quota_left(db: AsyncSession, rag: Rag, exclude: str | None = None) -> int:
-    """Bytes the RAG's owner may still store (all their RAGs' source files). Locks the user row,
-    so one user's concurrent uploads are counted one after another."""
+    """Bytes the RAG's owner may still store (all their RAGs' source files). Locks the user row
+    (after the RAG row; keep that order), so one user's concurrent uploads count one by one."""
     await db.execute(select(User.user_id).where(User.user_id == rag.user_id).with_for_update())
-    docs = await db.execute(select(Document).join(Rag).where(Rag.user_id == rag.user_id))
-    used = sum(_stored_size(d) for d in docs.scalars() if d.doc_id != exclude)
-    return quota_bytes() - used
+    used = select(func.coalesce(func.sum(Document.size_bytes), 0)).join(Rag)
+    used = used.where(Rag.user_id == rag.user_id)
+    if exclude is not None:
+        used = used.where(Document.doc_id != exclude)
+    return quota_bytes() - int(await db.scalar(used))
 
 
 def clean_filename(raw: str | None) -> str:
@@ -261,6 +256,7 @@ async def _create_rows(
             over.add(doc.doc_id)
             continue
         left -= size
+        doc.size_bytes = size
         doc.slug = _new_slug(doc.filename, taken)
         taken.add(doc.slug)
         db.add(doc)
@@ -355,6 +351,7 @@ async def replace_document(
         if size > await _quota_left(db, rag, exclude=doc_id):
             raise ApiError(413, "FILE_TOO_LARGE", quota_message())
         doc.filename, doc.format, doc.content_hash = filename, fmt, digest
+        doc.size_bytes = size
         doc.status, doc.progress, doc.error = "processing", 0, None
         await mark_doc_written(db, rag, doc, shipped)
         await db.commit()

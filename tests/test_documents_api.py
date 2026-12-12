@@ -424,6 +424,7 @@ async def test_large_parses_run_at_most_two_at_a_time(db, rag, factory, storage_
         return 1, ["name"]
 
     monkeypatch.setattr(service, "_parse_and_store", slow_parse)
+    monkeypatch.setattr(service, "LARGE_PARSES", asyncio.Semaphore(2))  # this loop's own
     ids = []
     for i in range(4):
         doc = Document(
