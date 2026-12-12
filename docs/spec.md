@@ -185,7 +185,7 @@ PR/bot/RAG statuses are kept in sync with GitHub through GitHub App webhooks (`p
 - **Slug uniqueness — per target repo.** All chat routes in one user service share one namespace, so two documents (even one from OBot and one already in the repo) in the same repo cannot both be `products`.
   - Within one RAG: on upload, a duplicate slug gets `-2`, `-3`, … automatically.
   - Against the repo: checked at `PUT /rags/{id}/target` and again at PR creation, against existing `obot_rag/data/*` and `obot_rag/bots/*` in the base branch, excluding this RAG's own documents and bots. (Only one RAG can target a repo, F-06, so no other OBot RAG shares the namespace.)
-  - While a RAG has never been merged, conflicting slugs are auto-renamed (`products` → `products-2`) and the response lists the renames. After the first merge, slugs never change; a conflict on a later change PR returns `409 SLUG_CONFLICT` with a suggested slug for the **new** document.
+  - While a RAG has never been merged, conflicting slugs are auto-renamed (`products` → `products-2`) and the response lists the renames. After the first merge, shipped slugs never change; a **new** document (never in a PR) that conflicts on a later change PR is auto-renamed the same way and the PR response lists `slug_renames` (decided 2026-12-12).
   - Bot slugs follow the same rule (user-editable, so conflicts return 409 with a suggestion instead of auto-renaming).
 
 ---
@@ -226,7 +226,7 @@ Static content served by the web client. Server: no work beyond auth endpoints.
   - Large files parse asynchronously: `status: processing` + `progress`; client polls `GET /rags/{id}`.
   - On success report `records` and `fields`.
 - Wizard cannot proceed while any document is `processing` or `error` (enforced at PR creation: 400).
-- File size limit: **50 MB per file** (configurable via server env `MAX_UPLOAD_MB`, may be raised later). No separate record-count limit for now. Exceeding → 413 `FILE_TOO_LARGE`, checked before the whole file is read.
+- File size limit: **50 MB per file** (configurable via server env `MAX_UPLOAD_MB`, may be raised later). No separate record-count limit for now. Exceeding → `FILE_TOO_LARGE`, checked before the whole file is read: a per-file error inside the 200 for `POST …/documents`, `413` for the single-file `PUT` (decided 2026-12-12).
 - Claude fills each document's template slots (field mapping, chunking, prompt) according to the document's type and shape (see §8).
 
 ### F-06 RAG wizard ③ — repo & branch ✅
