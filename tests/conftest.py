@@ -17,6 +17,8 @@ from app.db import Base, get_session
 from app.main import create_app
 from app.models import User, UserSession, new_id
 
+pytest_plugins = ["tests.pipeline_fixtures"]
+
 
 @pytest.fixture(autouse=True)
 def key_encryption_key(monkeypatch):

@@ -12,11 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import keys
 from app.auth import current_user, get_owned_rag, require_csrf
 from app.db import get_session
+from app.documents.service import lock_for_write
 from app.errors import ApiError, ErrorRes
 from app.github_port import GitHubPort, get_github
 from app.models import Bot, Document, PullRequest, Rag, User, new_id
 from app.schemas import UtcDatetime
-from app.slugs import next_free, slugify, truncate
+from app.slugs import rename_clashing, slugify, truncate
 
 router = APIRouter(
     tags=["rags"],
@@ -100,7 +101,8 @@ async def change_embedding(
     db: AsyncSession = Depends(get_session),
 ) -> EmbeddingRes:
     rag = await get_owned_rag(db, rag_id, user)
-    await keys.lock_rag(db, rag)  # serializes mode changes: never 0 or 2 active keys
+    # serializes mode changes (never 0 or 2 active keys); 409 while a PR job reads the RAG
+    await lock_for_write(db, rag)
     if rag.status != "draft":
         raise ApiError(400, "VALIDATION_ERROR", "초안 상태에서만 임베딩 방식을 바꿀 수 있어요")
     await _apply_embedding(db, rag, req)
@@ -175,24 +177,15 @@ async def _apply_slug_renames(
         ).scalars()
     )
     bots = list((await db.execute(select(Bot).where(Bot.rag_id == rag.rag_id))).scalars())
-    for bot in bots:
-        if bot.slug in taken_bots:
-            raise ApiError(
-                409,
-                "SLUG_CONFLICT",
-                f"봇 주소 '{bot.slug}'가 이 레포에 이미 있어요",
-                bot_id=bot.bot_id,
-                suggested_slug=next_free(bot.slug, taken_bots | {b.slug for b in bots}),
-            )
-    own = {d.slug for d in docs}
-    renames: list[SlugRename] = []
-    for doc in docs:  # new slugs avoid every current slug, so UPDATE order can't break the unique
-        if doc.slug in taken_docs:
-            new = next_free(doc.slug, taken_docs | own)
-            renames.append(SlugRename(doc_id=doc.doc_id, from_=doc.slug, to=new))
-            own.add(new)
-            doc.slug = new
-    return renames
+    renames = rename_clashing(
+        docs,
+        bots,
+        repo_docs=taken_docs,
+        repo_bots=taken_bots,
+        own_docs={d.slug for d in docs},
+        own_bots={b.slug for b in bots},
+    )
+    return [SlugRename(doc_id=r["doc_id"], from_=r["from"], to=r["to"]) for r in renames]
 
 
 async def _repo_taken(db: AsyncSession, repo_id: int, rag_id: str) -> bool:
@@ -237,7 +230,8 @@ async def save_target(
     bot_files = await gh.list_dir(repo.full_name, req.base_branch, BOTS_DIR)
     taken_bots = {n.removesuffix(".md") for n in bot_files}
 
-    await keys.lock_rag(db, rag)  # reloads the row: status and slugs are current from here on
+    # reloads the row: status and slugs are current from here on; 409 while a PR job runs
+    await lock_for_write(db, rag)
     if rag.status != "draft":
         raise ApiError(400, "VALIDATION_ERROR", "초안 상태에서만 대상 레포를 바꿀 수 있어요")
     if await _repo_taken(db, repo.id, rag.rag_id):
@@ -284,6 +278,7 @@ async def delete_rag(
     db: AsyncSession = Depends(get_session),
 ) -> Response:
     rag = await get_owned_rag(db, rag_id, user)
+    await lock_for_write(db, rag)  # 409 while a PR job is building from this RAG
     if rag.status != "draft":
         raise ApiError(409, "CONFLICT", "초안 상태의 RAG만 삭제할 수 있어요")
     await db.delete(rag)

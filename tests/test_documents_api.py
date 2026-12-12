@@ -351,3 +351,29 @@ async def test_resume_skips_docs_newer_than_start(db, rag, factory):
     did = doc.doc_id
     await service.resume_processing(factory, utcnow() - timedelta(hours=1))
     assert (await _doc(db, did)).status == "processing"
+
+
+async def test_replace_copies_upload_before_lock(user_client, rag, monkeypatch):
+    doc_id = await _upload_one(user_client, rag)
+    real_lock, seen = service.lock_for_write, []
+
+    async def checking_lock(db, r):
+        seen.append(list(service.storage.doc_dir(r.rag_id, doc_id).glob("incoming*")))
+        return await real_lock(db, r)
+
+    monkeypatch.setattr(service, "lock_for_write", checking_lock)
+    res = await _put(user_client.client, rag.rag_id, doc_id, "new.json", b'[{"a": 1}]')
+    assert res.status_code == 200, res.text
+    assert seen and seen[0], "the upload must be on disk before the RAG lock is taken"
+
+
+async def test_replace_failure_after_staging_removes_incoming(user_client, rag, monkeypatch):
+    doc_id = await _upload_one(user_client, rag)
+
+    async def busy(db, r):
+        raise service.ApiError(409, "CONFLICT", "busy")
+
+    monkeypatch.setattr(service, "lock_for_write", busy)
+    res = await _put(user_client.client, rag.rag_id, doc_id, "new.json", b'[{"a": 1}]')
+    assert res.status_code == 409
+    assert not list(service.storage.doc_dir(rag.rag_id, doc_id).glob("incoming*"))

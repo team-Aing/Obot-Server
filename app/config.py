@@ -45,6 +45,21 @@ class Settings:
         default_factory=lambda: Path(os.environ.get("STORAGE_DIR", "storage"))
     )
     max_upload_mb: int = field(default_factory=lambda: int(os.environ.get("MAX_UPLOAD_MB", "50")))
+    # PR pipeline (F-17): OBot's own Claude key for slot fill, the internal embedding server, and
+    # the public base URL written into generated config.json as obot_base_url
+    anthropic_api_key: str = field(default_factory=lambda: os.environ.get("ANTHROPIC_API_KEY", ""))
+    obot_fill_model: str = field(
+        default_factory=lambda: os.environ.get("OBOT_FILL_MODEL", "claude-sonnet-5-5")
+    )
+    obot_embed_server_url: str = field(
+        default_factory=lambda: os.environ.get("OBOT_EMBED_SERVER_URL", "").rstrip("/")
+    )
+    obot_embed_server_key: str = field(
+        default_factory=lambda: os.environ.get("OBOT_EMBED_SERVER_KEY", "")
+    )
+    obot_public_url: str = field(
+        default_factory=lambda: os.environ.get("OBOT_PUBLIC_URL", "").rstrip("/")
+    )
     # Frontend base URL for same-site cookie deployment (§4.2)
     frontend_base_url: str = field(
         default_factory=lambda: os.environ.get("FRONTEND_BASE_URL", "http://localhost:3000")

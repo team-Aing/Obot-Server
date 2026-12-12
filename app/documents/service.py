@@ -279,11 +279,11 @@ async def get_processed_doc(db: AsyncSession, rag: Rag, doc_id: str) -> Document
     return doc
 
 
-def _swap_in(directory: Path, fmt: str) -> None:
+def _swap_in(staged: Path, fmt: str) -> None:
     """Replace the old source with the staged upload (after the row is committed)."""
-    for old in directory.glob("source.*"):
+    for old in staged.parent.glob("source.*"):
         old.unlink()
-    (directory / "incoming").rename(directory / f"source.{fmt}")
+    staged.rename(staged.parent / f"source.{fmt}")
 
 
 async def replace_document(
@@ -294,18 +294,24 @@ async def replace_document(
     fmt = detect_format(filename)
     if fmt is None:
         raise ApiError(422, "INVALID_FILE", INVALID_TYPE)
-    shipped = await lock_for_write(db, rag)
-    doc = await get_processed_doc(db, rag, doc_id)
-    directory = storage.doc_dir(rag.rag_id, doc_id)
+    await get_rag_doc(db, rag, doc_id)  # 404 before any disk work
+    # copy before the lock (up to MAX_UPLOAD_MB of I/O); a unique name keeps concurrent PUTs apart
+    staged = storage.doc_dir(rag.rag_id, doc_id) / f"incoming-{new_id('')}"
     try:
-        digest, size = await storage.save_upload(upload, directory / "incoming", max_bytes())
-    except storage.FileTooLarge:
+        digest, size = await storage.save_upload(upload, staged, max_bytes())
+    except storage.FileTooLarge:  # save_upload already removed the partial file
         raise ApiError(413, "FILE_TOO_LARGE", too_large_message()) from None
-    doc.filename, doc.format, doc.content_hash = filename, fmt, digest
-    doc.status, doc.progress, doc.error = "processing", 0, None
-    await mark_doc_written(db, rag, doc, shipped)
-    await db.commit()
-    _swap_in(directory, fmt)
+    try:
+        shipped = await lock_for_write(db, rag)
+        doc = await get_processed_doc(db, rag, doc_id)
+        doc.filename, doc.format, doc.content_hash = filename, fmt, digest
+        doc.status, doc.progress, doc.error = "processing", 0, None
+        await mark_doc_written(db, rag, doc, shipped)
+        await db.commit()
+    except BaseException:
+        staged.unlink(missing_ok=True)
+        raise
+    _swap_in(staged, fmt)
     if size > INLINE_MAX_BYTES:
         return {"doc_id": doc_id, "status": "processing", "progress": 0}, True
     await parse_document(factory, doc_id)

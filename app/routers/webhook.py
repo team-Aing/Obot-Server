@@ -8,6 +8,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request, Respon
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app import keys
 from app.config import get_settings
 from app.db import get_sessionmaker
 from app.errors import ApiError
@@ -49,6 +50,32 @@ async def github_webhook(
     return Response(status_code=204)
 
 
+async def _find_pr(
+    db: AsyncSession, head_branch: str, repo_name: str, number: int | None
+) -> tuple[PullRequest | None, Rag | None]:
+    """The OBot PR with this number and branch in this repo, locked. Branch names repeat across
+    repos and forks, so all three must match; a `creating` row with no number yet has no PR on
+    GitHub. "creating" with a number: an update is being pushed to the open PR (Task 1 job)."""
+    live = ("open", "creating")
+    if number is None:
+        return None, None
+    result = await db.execute(
+        select(PullRequest).where(
+            PullRequest.number == number,
+            PullRequest.branch == head_branch,
+            PullRequest.status.in_(live),
+        )
+    )
+    for pr in result.scalars().all():
+        rag = await db.get(Rag, pr.rag_id)
+        if rag is None or (rag.target or {}).get("repo", "").lower() != repo_name:
+            continue
+        await keys.lock_rag(db, rag)  # serializes with the PR job's own status writes
+        await db.refresh(pr)
+        return (pr, rag) if pr.status in live else (None, None)
+    return None, None
+
+
 async def _on_pull_request(payload: dict, db_factory: async_sessionmaker[AsyncSession]) -> None:
     if payload.get("action") != "closed":
         return
@@ -56,21 +83,17 @@ async def _on_pull_request(payload: dict, db_factory: async_sessionmaker[AsyncSe
     pr_data = payload.get("pull_request", {})
     head_branch: str = pr_data.get("head", {}).get("ref", "")
     merged: bool = pr_data.get("merged", False)
+    repo_name: str = (payload.get("repository") or {}).get("full_name", "").lower()
+    head_repo = ((pr_data.get("head") or {}).get("repo") or {}).get("full_name", "").lower()
+    if head_repo and head_repo != repo_name:
+        return  # a fork's PR: OBot only pushes branches to the repo itself
+    number = pr_data.get("number")
 
     async with db_factory() as db:
-        result = await db.execute(
-            select(PullRequest).where(
-                PullRequest.branch == head_branch,
-                PullRequest.status == "open",
-            )
+        pr, rag = await _find_pr(
+            db, head_branch, repo_name, number if isinstance(number, int) else None
         )
-        pr = result.scalars().first()
         if pr is None:
-            await db.commit()
-            return
-
-        rag = await db.get(Rag, pr.rag_id)
-        if rag is None:
             await db.commit()
             return
 
