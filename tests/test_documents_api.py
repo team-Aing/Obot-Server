@@ -93,6 +93,33 @@ async def test_upload_too_large_is_per_file(user_client, rag, monkeypatch):
     assert res.json()["documents"][0]["error"]["code"] == "FILE_TOO_LARGE"
 
 
+async def test_user_quota_counts_every_rag(db, user_client, rag, monkeypatch):
+    monkeypatch.setattr(service, "quota_bytes", lambda: len(CSV) * 2)
+    other = Rag(rag_id=new_id("rag_"), user_id=rag.user_id, embedding_mode="obot")
+    db.add(other)
+    await db.commit()
+    res = await _post(user_client.client, other.rag_id, [("a.csv", CSV)])
+    assert "error" not in res.json()["documents"][0]
+    res = await _post(user_client.client, rag.rag_id, [("b.csv", CSV), ("c.csv", CSV)])
+    first, second = res.json()["documents"]
+    assert "error" not in first
+    assert second["error"]["code"] == "FILE_TOO_LARGE" and "계정당" in second["error"]["message"]
+    docs = (await db.execute(select(Document))).scalars().all()
+    assert len(docs) == 2  # the rejected upload left no row
+    assert len(list(service.storage.doc_dir(rag.rag_id, "x").parent.iterdir())) == 1  # nor files
+
+
+async def test_replace_counts_new_size_not_old(db, user_client, rag, monkeypatch):
+    doc_id = await _upload_one(user_client, rag)
+    monkeypatch.setattr(service, "quota_bytes", lambda: len(CSV) + 5)
+    ok = await _put(user_client.client, rag.rag_id, doc_id, "a.csv", CSV + b"x,1\n")
+    assert ok.status_code == 200
+    big = await _put(user_client.client, rag.rag_id, doc_id, "a.csv", CSV * 2)
+    assert big.status_code == 413 and big.json()["error"]["code"] == "FILE_TOO_LARGE"
+    leftovers = list(service.storage.doc_dir(rag.rag_id, doc_id).glob("incoming-*"))
+    assert leftovers == []
+
+
 async def test_upload_large_runs_in_background(db, user_client, rag, monkeypatch):
     monkeypatch.setattr(service, "INLINE_MAX_BYTES", 5)
     lines = "".join(json.dumps({"i": i}) + "\n" for i in range(200)).encode()

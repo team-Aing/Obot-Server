@@ -45,6 +45,10 @@ class Settings:
         default_factory=lambda: Path(os.environ.get("STORAGE_DIR", "storage"))
     )
     max_upload_mb: int = field(default_factory=lambda: int(os.environ.get("MAX_UPLOAD_MB", "50")))
+    # all of one user's documents together (source files), decided 2026-12-12
+    max_user_upload_mb: int = field(
+        default_factory=lambda: int(os.environ.get("MAX_USER_UPLOAD_MB", "100"))
+    )
     # PR pipeline (F-17): OBot's own Claude key for slot fill, the internal embedding server, and
     # the public base URL written into generated config.json as obot_base_url
     anthropic_api_key: str = field(default_factory=lambda: os.environ.get("ANTHROPIC_API_KEY", ""))
