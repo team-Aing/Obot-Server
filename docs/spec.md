@@ -304,6 +304,7 @@ See §9 for the exact file set and rules.
 ### F-17 Deployment ✅
 - Single server (SV), Docker. Web API + embedding server on the same host.
 - All production secrets via server `.env` only. Never committed.
+- PR pipeline env: `ANTHROPIC_API_KEY` (OBot's own, slot fill), `OBOT_FILL_MODEL` (default `claude-sonnet-5-5`), `OBOT_EMBED_SERVER_URL` + optional `OBOT_EMBED_SERVER_KEY` (internal embedding server, OpenAI-compatible; not a user `obk_` key, no usage records), `OBOT_PUBLIC_URL` (written into generated `config.json` as `obot_base_url`).
 
 ### F-18 Settings ❌
 - Profile, logout, GitHub installations (`GET /github/installations`), defaults (embedding, answer LLM, PR branch name `obot/setup`), theme, account deletion (`DELETE /users/me` with `{"confirm":"삭제"}` → deletes RAGs, documents, bots, keys; merged code in repos remains).
@@ -327,6 +328,7 @@ See §9 for the exact file set and rules.
 | HTTP | `code` | When |
 |---|---|---|
 | 400 | `VALIDATION_ERROR` | Bad input, missing documents/target, wrong state |
+| 400 | `BOT_INVALID` | A bot the PR would ship has an invalid slug or no documents; the body lists `bots: [{bot_id, name}]` |
 | 401 | `UNAUTHORIZED` | No/invalid session or embed key |
 | 403 | `FORBIDDEN` | Not admin, no repo write permission |
 | 404 | `NOT_FOUND` | Missing or not owned |
@@ -335,8 +337,9 @@ See §9 for the exact file set and rules.
 | 422 | `INVALID_FILE` | Unsupported/unparseable file |
 | 429 | `RATE_LIMITED` | Rate/usage limit |
 | 500 | `INTERNAL_ERROR` | Unexpected server error; details are logged, never returned |
-| 502 | `GITHUB_ERROR` / `LLM_ERROR` | Upstream failure |
+| 502 | `GITHUB_ERROR` / `LLM_ERROR` / `EMBED_ERROR` | Upstream failure (`EMBED_ERROR`: the OBot embedding server failed during a PR job) |
 | 503 | `SERVICE_UNAVAILABLE` | A dependency (MySQL) is down — `GET /health` only |
+| 503 | `EMBED_UNAVAILABLE` | An `obot`-mode PR was requested while the server has no `OBOT_EMBED_SERVER_URL` |
 
 ### 7.2 Endpoint index
 
@@ -485,11 +488,17 @@ Both login endpoints accept an optional `next` query param (a relative path only
 {"type":"update"}
 {"type":"bot","bot_id":"bot_5"}
 {"type":"create","head_branch":"obot/sangpum-annae-2"}   // retry after BRANCH_EXISTS
-// 202
-{"pr_id":"pr_31","status":"creating"}
+{"type":"create","confirm_public":true}                  // required when the repo is public
+// 202 (slug_renames only lists never-shipped documents renamed away from the base branch, §5.3)
+{"pr_id":"pr_31","status":"creating","branch":"obot/sangpum-annae",
+ "slug_renames":[{"doc_id":"doc_1","from":"faq","to":"faq-2"}]}
 // 409 BRANCH_EXISTS
 {"error":{"code":"BRANCH_EXISTS","message":"...","suggested_branch":"obot/sangpum-annae-2"}}
 ```
+- `create` is for a RAG that has never merged; after the first merge (or to add to an open PR) use `update`.
+- 400: no documents, no target, a document `processing`/`error`, public repo without `confirm_public`, `bot` before the first merge, `create` after the first merge, `update`/`bot` with nothing pending, `BOT_INVALID`.
+- 409: a PR of this RAG is `creating`; `BRANCH_EXISTS` only for a branch no PR of this RAG owns. A failed PR's branch is reused (new commit on top). After a merged/closed PR the next branch gets a free suffix automatically.
+- 503 `EMBED_UNAVAILABLE` for `obot` mode when the embedding server is not configured.
 
 **`GET /pull-requests/{pr_id}`**
 ```json
