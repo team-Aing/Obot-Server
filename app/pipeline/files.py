@@ -187,7 +187,9 @@ class DocBuild:
 class FileSet:
     files: dict[str, bytes] = field(default_factory=dict)
     kinds: dict[str, str] = field(default_factory=dict)
-    remove_dirs: list[str] = field(default_factory=list)
+    # folders this PR owns outright: any file under them that `files` does not write is deleted
+    # (a removed document's folder, and a shipped document's stale files such as an old shard)
+    sync_dirs: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
     def add(self, path: str, data: bytes | str, kind: str) -> None:
@@ -268,6 +270,7 @@ def build_file_set(
             fs.add(path, text, "generated")
         for path, data in d.index_files.items():
             fs.add(path, data, "generated")
-    fs.remove_dirs = [f"obot_rag/data/{_check_slug(s)}" for s in removed_slugs]
+    slugs = [*(d.slug for d in docs), *removed_slugs]
+    fs.sync_dirs = [f"obot_rag/data/{_check_slug(s)}" for s in slugs]
     _edit_user_files(fs, mode, target, user_files)
     return fs

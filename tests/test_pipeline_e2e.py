@@ -65,7 +65,7 @@ async def test_full_lifecycle(app, db, sessionmaker, user_client, gh, deps):
 
     branch, fs = deps.writer.commits[-1]
     assert branch == "obot/sangpum-annae-2"
-    assert fs.remove_dirs == ["obot_rag/data/products"]
+    assert fs.sync_dirs == ["obot_rag/data/faq", "obot_rag/data/products"]
     assert any(p.startswith("obot_rag/data/faq/") for p in fs.files)
     assert not any(p.startswith("obot_rag/data/products/") for p in fs.files)
 

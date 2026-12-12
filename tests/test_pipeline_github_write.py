@@ -127,7 +127,7 @@ def _fs(files, remove=()):
     fs = FileSet()
     for p, d in files.items():
         fs.add(p, d, "generated")
-    fs.remove_dirs = list(remove)
+    fs.sync_dirs = list(remove)
     return fs
 
 
@@ -163,11 +163,28 @@ async def test_commit_skips_when_tree_unchanged(repo, writer):
     assert len(_posts(repo, "/git/commits")) == n
 
 
-async def test_remove_dirs_deletes_every_file_under_prefix(repo, writer):
+async def test_sync_dirs_deletes_every_file_under_prefix(repo, writer):
     _, paths = await writer.commit_files("obot/x", "main", _fs({}, ["obot_rag/data/old"]), "rm")
     assert paths == ["obot_rag/data/old/a.json"]
     assert "obot_rag/data/old/a.json" not in repo.files_at("obot/x")
     assert "README.md" in repo.files_at("obot/x")
+
+
+async def test_sync_dir_drops_stale_files_and_keeps_new(repo, writer):
+    repo.refs["main"] = repo._commit(
+        {
+            "obot_rag/data/p/embeddings-000.f16.npy": b"old0",
+            "obot_rag/data/p/embeddings-001.f16.npy": b"old1",
+            "obot_rag/data/pp/keep.json": b"{}",  # a prefix sibling must survive
+        },
+        repo.refs["main"],
+    )
+    fs = _fs({"obot_rag/data/p/embeddings-000.f16.npy": b"new0"}, ["obot_rag/data/p"])
+    await writer.commit_files("obot/x", "main", fs, "replace")
+    files = repo.files_at("obot/x")
+    assert files["obot_rag/data/p/embeddings-000.f16.npy"] == b"new0"
+    assert "obot_rag/data/p/embeddings-001.f16.npy" not in files
+    assert "obot_rag/data/pp/keep.json" in files
 
 
 async def test_remove_dir_missing_is_ok(repo, writer):

@@ -98,7 +98,7 @@ async def test_update_ships_only_changed_docs_and_removes_deleted(db, sessionmak
     assert pr.status == "open" and pr.doc_ids == [changed_id] and pr.removed_slugs == ["old"]
     ((_, fs),) = fake.writer.commits
     data = {p.split("/")[2] for p in fs.files if p.startswith("obot_rag/data/")}
-    assert data == {"faq"} and fs.remove_dirs == ["obot_rag/data/old"]
+    assert data == {"faq"} and fs.sync_dirs == ["obot_rag/data/faq", "obot_rag/data/old"]
 
 
 async def test_bot_pr_changes_only_bot_file(db, sessionmaker, user_client):

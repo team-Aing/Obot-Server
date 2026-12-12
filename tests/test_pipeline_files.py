@@ -150,11 +150,14 @@ def test_file_set_user_mode():
 def test_file_set_bot_only():
     bots = render_bot("shop", ["products"], "friendly", "ko", "안내해")
     fs = _build(bots=bots, bot_only=True)
-    assert list(fs.files) == ["obot_rag/bots/shop.md"] and fs.remove_dirs == []
+    assert list(fs.files) == ["obot_rag/bots/shop.md"] and fs.sync_dirs == []
 
 
 def test_removed_slugs_become_dirs_and_bad_slug_rejected():
-    assert _build(removed_slugs=["faq"]).remove_dirs == ["obot_rag/data/faq"]
+    assert _build(removed_slugs=["faq"]).sync_dirs == [
+        "obot_rag/data/products",
+        "obot_rag/data/faq",
+    ]
     with pytest.raises(ValueError):
         _build(removed_slugs=["../app"])
 

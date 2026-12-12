@@ -113,7 +113,7 @@ class RepoWriter:
         removed = [
             p
             for p in (existing or {})
-            if any(p.startswith(d + "/") for d in fs.remove_dirs) and p not in fs.files
+            if any(p.startswith(d + "/") for d in fs.sync_dirs) and p not in fs.files
         ]
         if changed or removed:
             shas = await asyncio.gather(*(self._blob(fs.files[p]) for p in changed))

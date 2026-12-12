@@ -130,7 +130,7 @@ class FakeWriter:
             raise GitHubWriteError("GitHub에 쓰지 못했어요")
         self.branches.add(branch)
         self.commits.append((branch, fs))
-        return "tip", [*fs.files, *fs.remove_dirs]
+        return "tip", [*fs.files, *fs.sync_dirs]
 
     async def open_pr(self, head, base, title, body):
         self.pulls.append(body)
