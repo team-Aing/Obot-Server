@@ -139,7 +139,10 @@ class RepoWriter:
             tip = parent
         if head is None:
             ref = {"ref": f"refs/heads/{branch}", "sha": tip}
-            await self._request("POST", "/git/refs", json=ref)
+            r = await self._request("POST", "/git/refs", json=ref, ok=(201, 422))
+            # 422 after a retry: our first attempt may have created it (response lost)
+            if r.status_code == 422 and await self.branch_sha(branch) != tip:
+                raise GitHubWriteError("브랜치를 만들지 못했어요. 잠시 뒤 다시 시도해 주세요")
         elif tip != head:
             ref_path = f"/git/refs/heads/{quote(branch, safe='/')}"
             await self._request("PATCH", ref_path, json={"sha": tip, "force": False})

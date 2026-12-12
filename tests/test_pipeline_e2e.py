@@ -13,11 +13,11 @@ CSV = "name,price\n노트북,1200\n마우스,30\n".encode()
 FAQ = b'[{"q": "refund?", "a": "7 days"}]'
 
 
-async def _merge(client, branch):
+async def _merge(client, branch, number):
     payload = {
         "action": "closed",
         "repository": {"full_name": "acme/shop-api"},
-        "pull_request": {"merged": True, "head": {"ref": branch}},
+        "pull_request": {"number": number, "merged": True, "head": {"ref": branch}},
     }
     res = await client.post(
         "/github/webhook",
@@ -53,7 +53,7 @@ async def test_full_lifecycle(app, db, sessionmaker, user_client, gh, deps):
     assert pr["status"] == "open" and pr["number"] == 1 and pr["branch"] == "obot/sangpum-annae"
     assert pr["progress"] == {"step": "open_pr", "done": 4, "total": 4}
 
-    await _merge(c, "obot/sangpum-annae")
+    await _merge(c, "obot/sangpum-annae", 1)
     await db.refresh(rag)
     assert rag.status == "merged"
 
@@ -73,7 +73,7 @@ async def test_full_lifecycle(app, db, sessionmaker, user_client, gh, deps):
     assert any(p.startswith("obot_rag/data/faq/") for p in fs.files)
     assert not any(p.startswith("obot_rag/data/products/") for p in fs.files)
 
-    await _merge(c, "obot/sangpum-annae-2")
+    await _merge(c, "obot/sangpum-annae-2", 2)
     db.expire_all()
     rag = await db.get(Rag, rid)
     assert rag.status == "merged" and rag.deleted_slugs == []

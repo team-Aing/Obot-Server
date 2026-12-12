@@ -86,8 +86,10 @@ async def _make_pr(
     status: str = "open",
     doc_ids: list[str] | None = None,
     bot_ids: list[str] | None = None,
+    number: int | None = 1,
 ) -> PullRequest:
     pr = PullRequest(
+        number=number,
         pr_id=new_id("pr_"),
         rag_id=rag_id,
         type="create",
@@ -311,7 +313,7 @@ async def test_pr_closed_unmerged_subsequent_pr_reverts_to_changes_pending(webho
         db, rag.rag_id, branch="obot/shop-1", status="merged", bot_ids=[bot.bot_id]
     )
     old_pr.status = "merged"
-    new_pr = await _make_pr(db, rag.rag_id, branch="obot/shop-2", bot_ids=[bot.bot_id])
+    new_pr = await _make_pr(db, rag.rag_id, branch="obot/shop-2", bot_ids=[bot.bot_id], number=2)
     await db.commit()
 
     payload = {
@@ -444,10 +446,29 @@ async def test_pr_webhook_matches_repo_not_just_branch(webhook_client, db):
     payload = {
         "action": "closed",
         "repository": {"full_name": "Someone/Else"},
-        "pull_request": {"merged": True, "head": {"ref": pr_b.branch}},
+        "pull_request": {"number": 1, "merged": True, "head": {"ref": pr_b.branch}},
     }
     res = await _post_webhook(webhook_client, payload, event="pull_request")
     assert res.status_code == 204
     await db.refresh(pr_a)
     await db.refresh(pr_b)
     assert (pr_a.status, pr_b.status) == ("open", "merged")
+
+
+async def test_pr_webhook_ignores_fork_and_other_numbers(webhook_client, db):
+    """A fork PR with the same branch name, or another PR number, never touches OBot's PR."""
+    rag = await _make_rag(db, (await make_user(db)).user_id)
+    pr = await _make_pr(db, rag.rag_id)
+    creating = await _make_pr(db, rag.rag_id, branch="obot/new", status="creating", number=None)
+    await db.commit()
+    for pr_data in (
+        {"number": 1, "head": {"ref": "obot/shop", "repo": {"full_name": "evil/shop"}}},
+        {"number": 5, "head": {"ref": "obot/shop"}},
+        {"number": 6, "head": {"ref": "obot/new"}},
+    ):
+        payload = {"action": "closed", "pull_request": pr_data | {"merged": True}}
+        res = await _post_webhook(webhook_client, payload, event="pull_request")
+        assert res.status_code == 204
+    await db.refresh(pr)
+    await db.refresh(creating)
+    assert (pr.status, creating.status) == ("open", "creating")

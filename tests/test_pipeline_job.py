@@ -257,7 +257,7 @@ async def test_merge_webhook_during_push_wins(app, db, sessionmaker, user_client
         payload = {
             "action": "closed",
             "repository": {"full_name": "acme/shop-api"},
-            "pull_request": {"merged": True, "head": {"ref": branch}},
+            "pull_request": {"number": 7, "merged": True, "head": {"ref": branch}},
         }
         res = await user_client.client.post(
             "/github/webhook",

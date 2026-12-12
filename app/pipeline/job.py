@@ -258,6 +258,8 @@ async def _commit_and_open(
     )
     if not await _still_creating(factory, job.pr_id):
         return None  # merged/closed on GitHub meanwhile: don't push (or recreate the branch)
+    # shortcut: a merge landing between this check and the push leaves one orphan commit on the
+    # merged obot/ branch (DB stays right: _succeed sees the status); fine unless users complain
     title = pr_title(job)
     _, paths = await writer.commit_files(job.branch, target["base_branch"], fs, title)
     await _progress(factory, job.pr_id, 3)

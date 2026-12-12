@@ -51,13 +51,20 @@ async def github_webhook(
 
 
 async def _find_pr(
-    db: AsyncSession, head_branch: str, repo_name: str
+    db: AsyncSession, head_branch: str, repo_name: str, number: int | None
 ) -> tuple[PullRequest | None, Rag | None]:
-    """The OBot PR for this branch in this repo (branch names repeat across repos), locked.
-    "creating": an update is being pushed to the open PR right now (Task 1 job)."""
+    """The OBot PR with this number and branch in this repo, locked. Branch names repeat across
+    repos and forks, so all three must match; a `creating` row with no number yet has no PR on
+    GitHub. "creating" with a number: an update is being pushed to the open PR (Task 1 job)."""
     live = ("open", "creating")
+    if number is None:
+        return None, None
     result = await db.execute(
-        select(PullRequest).where(PullRequest.branch == head_branch, PullRequest.status.in_(live))
+        select(PullRequest).where(
+            PullRequest.number == number,
+            PullRequest.branch == head_branch,
+            PullRequest.status.in_(live),
+        )
     )
     for pr in result.scalars().all():
         rag = await db.get(Rag, pr.rag_id)
@@ -77,9 +84,15 @@ async def _on_pull_request(payload: dict, db_factory: async_sessionmaker[AsyncSe
     head_branch: str = pr_data.get("head", {}).get("ref", "")
     merged: bool = pr_data.get("merged", False)
     repo_name: str = (payload.get("repository") or {}).get("full_name", "").lower()
+    head_repo = ((pr_data.get("head") or {}).get("repo") or {}).get("full_name", "").lower()
+    if head_repo and head_repo != repo_name:
+        return  # a fork's PR: OBot only pushes branches to the repo itself
+    number = pr_data.get("number")
 
     async with db_factory() as db:
-        pr, rag = await _find_pr(db, head_branch, repo_name)
+        pr, rag = await _find_pr(
+            db, head_branch, repo_name, number if isinstance(number, int) else None
+        )
         if pr is None:
             await db.commit()
             return

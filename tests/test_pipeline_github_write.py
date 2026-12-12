@@ -270,3 +270,20 @@ async def test_refuses_non_obot_branch(repo, writer, branch):
     with pytest.raises(gw.GitHubWriteError):
         await writer.commit_files(branch, "main", _fs({"a": b"1"}), "m")
     assert not _posts(repo, "/git/blobs")
+
+
+async def test_lost_ref_create_response_is_accepted(repo):
+    """The first POST /git/refs creates the branch but its response is lost (502)."""
+    seen = []
+
+    def flaky(request):
+        res = repo.handler(request)
+        if request.method == "POST" and request.url.path.endswith("/git/refs"):
+            seen.append(1)
+            return httpx.Response(502) if len(seen) == 1 else httpx.Response(422)
+        return res
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(flaky)) as c:
+        writer = gw.RepoWriter("acme/shop", TOKEN, c)
+        tip, _ = await writer.commit_files("obot/x", "main", _fs({"a.txt": b"1"}), "msg")
+    assert repo.refs["obot/x"] == tip and len(seen) == 2
