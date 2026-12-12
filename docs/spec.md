@@ -717,6 +717,7 @@ Rules:
 - Never write any key value into any committed file.
 - Only one in-progress PR per RAG.
 - Every generated `config.json` includes `obot_template_version`.
+- Document bookkeeping: the job sets `documents.shipped = true` on every document it commits, and copies `rags.deleted_slugs` into `pull_requests.removed_slugs` while removing those `obot_rag/data/{slug}/` folders (a missing folder is not an error). The merge webhook clears exactly `removed_slugs` from `rags.deleted_slugs`.
 
 ### 8.5 Retrieval behavior required in generated code
 

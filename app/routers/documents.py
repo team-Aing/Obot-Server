@@ -9,9 +9,8 @@ from app.documents import service
 from app.errors import ErrorRes
 from app.models import User
 
-_MAX_FILE_BYTES = (
-    service.max_bytes()
-)  # read at import: route body limits are fixed when routes are built
+# read at import: route body limits are fixed when routes are built
+_MAX_FILE_BYTES = service.max_bytes()
 
 router = APIRouter(
     tags=["documents"],
