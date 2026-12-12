@@ -161,6 +161,19 @@ My calls (builder may refine, not reverse):
   no usage records. If `OBOT_EMBED_SERVER_URL` is unset, `POST …/pull-requests` for an `obot`-mode RAG returns 503 `EMBED_UNAVAILABLE`
   (new §7.1 code); `user` mode works end to end now.
 
+## Integration check against Task 2 code (2026-12-12)
+
+- **Merge webhook** (`app/routers/webhook.py`) finds the PR by `branch` + `status == "open"`, clears `changed` for `pr.doc_ids`,
+  marks `pr.bot_ids` merged. So: the job sets RAG `pr_open` and PR `open` at `open_pr`; branch names stay unique per open PR.
+  A document written while its PR is `open` is **removed from that PR's `doc_ids`** (it is re-added when an `update` pushes it),
+  so a merge does not clear a change the PR does not carry.
+- **`pending_changes`** in `GET /rags/{id}` counts only `changed` documents; deletions and bots are not counted there (display only;
+  the "nothing pending" check above uses all three). Left as is.
+- **Bots from Task 2's `POST /bots`** may have `tone`/`language` = null, an unchecked slug, or empty `doc_ids`, and `render_bot` rejects those.
+  The PR request validates every bot it would ship: null tone → `friendly`, null language → `ko` (F-11 defaults, my call);
+  an invalid slug or no documents → 400 `BOT_INVALID` listing the bots.
+- `GET /pull-requests/{id}` returns `progress`, `files`, `mergeable`, `error` straight from the row, so the job writes those columns in the §7.3 shape.
+
 ## Left to the builder
 
 - Exact module internals, helper names, batch sizes, progress throttling.
