@@ -96,9 +96,11 @@ class RepoWriter:
             body = {"content": base64.b64encode(data).decode(), "encoding": "base64"}
             return (await self._request("POST", "/git/blobs", json=body)).json()["sha"]
 
-    async def commit_files(self, branch: str, base_branch: str, fs: FileSet, message: str) -> str:
-        """One commit on `branch` (created from `base_branch` if missing). Returns the branch tip;
-        no commit is made when nothing would change."""
+    async def commit_files(
+        self, branch: str, base_branch: str, fs: FileSet, message: str
+    ) -> tuple[str, list[str]]:
+        """One commit on `branch` (created from `base_branch` if missing). Returns the branch tip
+        and the paths it changed or removed; no commit is made when nothing would change."""
         head = await self.branch_sha(branch)
         parent = head or await self.branch_sha(base_branch)
         if parent is None:
@@ -134,7 +136,7 @@ class RepoWriter:
         elif tip != head:
             ref_path = f"/git/refs/heads/{quote(branch, safe='/')}"
             await self._request("PATCH", ref_path, json={"sha": tip, "force": False})
-        return tip
+        return tip, changed + removed
 
     async def open_pr(
         self, head: str, base: str, title: str, body: str

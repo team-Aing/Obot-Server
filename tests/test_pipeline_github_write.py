@@ -137,15 +137,16 @@ def _posts(repo, path):
 
 async def test_first_commit_creates_branch_from_base(repo, writer):
     base = repo.refs["main"]
-    tip = await writer.commit_files("obot/x", "main", _fs({"a.txt": b"1"}), "msg")
+    tip, paths = await writer.commit_files("obot/x", "main", _fs({"a.txt": b"1"}), "msg")
+    assert paths == ["a.txt"]
     assert repo.refs["obot/x"] == tip and repo.commits[tip]["parents"] == [base]
     assert repo.refs["main"] == base
     assert repo.files_at("obot/x")["a.txt"] == b"1"
 
 
 async def test_commit_on_existing_branch_fast_forwards(repo, writer):
-    first = await writer.commit_files("obot/x", "main", _fs({"a.txt": b"1"}), "m1")
-    second = await writer.commit_files("obot/x", "main", _fs({"a.txt": b"2"}), "m2")
+    first, _ = await writer.commit_files("obot/x", "main", _fs({"a.txt": b"1"}), "m1")
+    second, _ = await writer.commit_files("obot/x", "main", _fs({"a.txt": b"2"}), "m2")
     assert repo.commits[second]["parents"] == [first]
     assert any(c[0] == "PATCH" for c in repo.calls)
 
@@ -156,20 +157,21 @@ async def test_unchanged_files_are_not_uploaded(repo, writer):
 
 
 async def test_commit_skips_when_tree_unchanged(repo, writer):
-    tip = await writer.commit_files("obot/x", "main", _fs({"a.txt": b"1"}), "m1")
+    tip, _ = await writer.commit_files("obot/x", "main", _fs({"a.txt": b"1"}), "m1")
     n = len(_posts(repo, "/git/commits"))
-    assert await writer.commit_files("obot/x", "main", _fs({"a.txt": b"1"}), "m2") == tip
+    assert await writer.commit_files("obot/x", "main", _fs({"a.txt": b"1"}), "m2") == (tip, [])
     assert len(_posts(repo, "/git/commits")) == n
 
 
 async def test_remove_dirs_deletes_every_file_under_prefix(repo, writer):
-    await writer.commit_files("obot/x", "main", _fs({}, ["obot_rag/data/old"]), "rm")
+    _, paths = await writer.commit_files("obot/x", "main", _fs({}, ["obot_rag/data/old"]), "rm")
+    assert paths == ["obot_rag/data/old/a.json"]
     assert "obot_rag/data/old/a.json" not in repo.files_at("obot/x")
     assert "README.md" in repo.files_at("obot/x")
 
 
 async def test_remove_dir_missing_is_ok(repo, writer):
-    tip = await writer.commit_files("obot/x", "main", _fs({}, ["obot_rag/data/nope"]), "rm")
+    tip, _ = await writer.commit_files("obot/x", "main", _fs({}, ["obot_rag/data/nope"]), "rm")
     assert tip == repo.refs["main"] and not _posts(repo, "/git/commits")
 
 

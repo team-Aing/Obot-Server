@@ -16,7 +16,7 @@ from app.errors import ApiError, ErrorRes
 from app.github_port import GitHubPort, get_github
 from app.models import Bot, Document, PullRequest, Rag, User, new_id
 from app.schemas import UtcDatetime
-from app.slugs import next_free, slugify, truncate
+from app.slugs import rename_clashing, slugify, truncate
 
 router = APIRouter(
     tags=["rags"],
@@ -175,24 +175,15 @@ async def _apply_slug_renames(
         ).scalars()
     )
     bots = list((await db.execute(select(Bot).where(Bot.rag_id == rag.rag_id))).scalars())
-    for bot in bots:
-        if bot.slug in taken_bots:
-            raise ApiError(
-                409,
-                "SLUG_CONFLICT",
-                f"봇 주소 '{bot.slug}'가 이 레포에 이미 있어요",
-                bot_id=bot.bot_id,
-                suggested_slug=next_free(bot.slug, taken_bots | {b.slug for b in bots}),
-            )
-    own = {d.slug for d in docs}
-    renames: list[SlugRename] = []
-    for doc in docs:  # new slugs avoid every current slug, so UPDATE order can't break the unique
-        if doc.slug in taken_docs:
-            new = next_free(doc.slug, taken_docs | own)
-            renames.append(SlugRename(doc_id=doc.doc_id, from_=doc.slug, to=new))
-            own.add(new)
-            doc.slug = new
-    return renames
+    renames = rename_clashing(
+        docs,
+        bots,
+        repo_docs=taken_docs,
+        repo_bots=taken_bots,
+        own_docs={d.slug for d in docs},
+        own_bots={b.slug for b in bots},
+    )
+    return [SlugRename(doc_id=r["doc_id"], from_=r["from"], to=r["to"]) for r in renames]
 
 
 async def _repo_taken(db: AsyncSession, repo_id: int, rag_id: str) -> bool:
