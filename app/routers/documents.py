@@ -9,6 +9,8 @@ from app.documents import service
 from app.errors import ErrorRes
 from app.models import User
 
+_MB = service.max_bytes()  # read at import: route body limits are fixed when routes are built
+
 router = APIRouter(
     tags=["documents"],
     dependencies=[Depends(require_csrf)],
@@ -16,7 +18,13 @@ router = APIRouter(
 )
 
 
-@router.post("/rags/{rag_id}/documents", summary="Upload documents (one file = one document)")
+@router.post(
+    "/rags/{rag_id}/documents",
+    summary="Upload documents (one file = one document)",
+    # stop oversized requests while streaming, before Starlette spools them to disk (F-05)
+    max_body_size=service.MAX_FILES_PER_UPLOAD * _MB + service.FORM_OVERHEAD,
+    form_limits={"max_files": service.MAX_FILES_PER_UPLOAD},
+)
 async def upload_documents(
     rag_id: str,
     background: BackgroundTasks,
@@ -33,7 +41,12 @@ async def upload_documents(
     return {"documents": results}
 
 
-@router.put("/rags/{rag_id}/documents/{doc_id}", summary="Replace a document's file")
+@router.put(
+    "/rags/{rag_id}/documents/{doc_id}",
+    summary="Replace a document's file",
+    max_body_size=_MB + service.FORM_OVERHEAD,
+    form_limits={"max_files": 1},
+)
 async def replace_document(
     rag_id: str,
     doc_id: str,

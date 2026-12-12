@@ -22,6 +22,8 @@ from app.slugs import next_free, slugify
 log = logging.getLogger(__name__)
 
 INLINE_MAX_BYTES = 1_048_576  # larger files parse in the background
+MAX_FILES_PER_UPLOAD = 20  # bounds one request's body: 20 × MAX_UPLOAD_MB
+FORM_OVERHEAD = 1_048_576  # multipart boundaries and the `names` fields
 PROGRESS_STEP = 5
 INVALID_TYPE = "JSON·JSONL·CSV만 올릴 수 있어요"
 
@@ -39,6 +41,12 @@ def too_large_message() -> str:
 
 def max_bytes() -> int:
     return get_settings().max_upload_mb * 1024 * 1024
+
+
+def clean_filename(raw: str | None) -> str:
+    """Display name only: drop any client-side path and fit the column."""
+    name = Path((raw or "").replace("\\", "/")).name.strip()
+    return (name or "file")[:255]
 
 
 def source_path(doc: Document) -> Path:
@@ -183,7 +191,7 @@ async def _add_one(
     db: AsyncSession, rag: Rag, upload: UploadFile, name: str | None, taken: set[str]
 ) -> tuple[Document | None, dict | None, int]:
     """Store one upload and create its row. Returns (doc, error result, size)."""
-    filename = upload.filename or "file"
+    filename = clean_filename(upload.filename)
     fmt = detect_format(filename)
     if fmt is None:
         return None, error_result(filename, "INVALID_FILE", INVALID_TYPE), 0
@@ -250,6 +258,14 @@ async def get_rag_doc(db: AsyncSession, rag: Rag, doc_id: str) -> Document:
     return doc
 
 
+async def get_processed_doc(db: AsyncSession, rag: Rag, doc_id: str) -> Document:
+    """A document whose parse is still running cannot be replaced or deleted (files in use)."""
+    doc = await get_rag_doc(db, rag, doc_id)
+    if doc.status == "processing":
+        raise ApiError(409, "CONFLICT", "아직 처리 중인 문서예요")
+    return doc
+
+
 async def _store_replacement(doc: Document, upload: UploadFile, fmt: str) -> tuple[str, int]:
     """Write next to the old file first, so an oversized upload leaves the document intact."""
     directory = storage.doc_dir(doc.rag_id, doc.doc_id)
@@ -270,14 +286,13 @@ async def replace_document(
     """Returns the response body and whether parsing still has to run in the background."""
     await keys.lock_rag(db, rag)
     await ensure_no_pr_creating(db, rag)
-    doc = await get_rag_doc(db, rag, doc_id)
-    if doc.status == "processing":
-        raise ApiError(409, "CONFLICT", "아직 처리 중인 문서예요")
-    fmt = detect_format(upload.filename or "")
+    doc = await get_processed_doc(db, rag, doc_id)
+    filename = clean_filename(upload.filename)
+    fmt = detect_format(filename)
     if fmt is None:
         raise ApiError(422, "INVALID_FILE", INVALID_TYPE)
     digest, size = await _store_replacement(doc, upload, fmt)
-    doc.filename, doc.format, doc.content_hash = upload.filename, fmt, digest
+    doc.filename, doc.format, doc.content_hash = filename, fmt, digest
     doc.status, doc.progress, doc.error = "processing", 0, None
     await mark_doc_written(db, rag, doc)
     await db.commit()
@@ -310,7 +325,7 @@ async def _detach_from_bots(db: AsyncSession, rag: Rag, doc_id: str) -> None:
 async def delete_document(db: AsyncSession, rag: Rag, doc_id: str) -> None:
     await keys.lock_rag(db, rag)
     await ensure_no_pr_creating(db, rag)
-    doc = await get_rag_doc(db, rag, doc_id)
+    doc = await get_processed_doc(db, rag, doc_id)
     await _detach_from_bots(db, rag, doc_id)
     if await is_shipped(db, rag):
         rag.deleted_slugs = [*(rag.deleted_slugs or []), doc.slug]

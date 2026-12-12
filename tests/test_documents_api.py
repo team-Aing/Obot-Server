@@ -269,3 +269,41 @@ async def test_delete_shipped_records_slug(db, user_client, rag):
     db.expire_all()
     r = await db.get(Rag, rid)
     assert (r.deleted_slugs, r.status) == (["products"], "changes_pending")
+
+
+def test_routes_limit_body_size():
+    from app.routers.documents import router
+
+    limits = {(r.path, *r.methods): r.max_body_size for r in router.routes}
+    mb = service.max_bytes()
+    assert limits[("/rags/{rag_id}/documents", "POST")] == 20 * mb + service.FORM_OVERHEAD
+    assert limits[("/rags/{rag_id}/documents/{doc_id}", "PUT")] == mb + service.FORM_OVERHEAD
+
+
+async def test_too_many_files_rejected(user_client, rag):
+    files = [(f"f{i}.csv", CSV) for i in range(service.MAX_FILES_PER_UPLOAD + 1)]
+    assert (await _post(user_client.client, rag.rag_id, files)).status_code == 400
+
+
+async def test_filename_path_is_dropped(user_client, rag):
+    res = await _post(user_client.client, rag.rag_id, [("..\\..\\evil/" + "x" * 300 + ".csv", CSV)])
+    d = res.json()["documents"][0]
+    assert d["status"] == "error" or "/" not in d["filename"]
+    assert "\\" not in d["filename"] and "/" not in d["filename"] and len(d["filename"]) <= 255
+
+
+async def test_delete_or_replace_while_processing_409(db, user_client, rag):
+    doc = Document(
+        doc_id=new_id("doc_"),
+        rag_id=rag.rag_id,
+        name="a",
+        slug="a",
+        filename="a.csv",
+        format="csv",
+        status="processing",
+    )
+    db.add(doc)
+    await db.commit()
+    rid, did = rag.rag_id, doc.doc_id
+    assert (await user_client.client.delete(f"/rags/{rid}/documents/{did}")).status_code == 409
+    assert (await _put(user_client.client, rid, did, "a.csv", CSV)).status_code == 409
