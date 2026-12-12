@@ -61,7 +61,8 @@ async def _on_pull_request(payload: dict, db_factory: async_sessionmaker[AsyncSe
         result = await db.execute(
             select(PullRequest).where(
                 PullRequest.branch == head_branch,
-                PullRequest.status == "open",
+                # "creating": an update is being pushed to this open PR right now (Task 1 job)
+                PullRequest.status.in_(("open", "creating")),
             )
         )
         pr = result.scalars().first()

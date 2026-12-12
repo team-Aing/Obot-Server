@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import keys
 from app.auth import current_user, get_owned_rag, require_csrf
 from app.db import get_session
+from app.documents.service import lock_for_write
 from app.errors import ApiError, ErrorRes
 from app.github_port import GitHubPort, get_github
 from app.models import Bot, Document, PullRequest, Rag, User, new_id
@@ -100,7 +101,8 @@ async def change_embedding(
     db: AsyncSession = Depends(get_session),
 ) -> EmbeddingRes:
     rag = await get_owned_rag(db, rag_id, user)
-    await keys.lock_rag(db, rag)  # serializes mode changes: never 0 or 2 active keys
+    # serializes mode changes (never 0 or 2 active keys); 409 while a PR job reads the RAG
+    await lock_for_write(db, rag)
     if rag.status != "draft":
         raise ApiError(400, "VALIDATION_ERROR", "초안 상태에서만 임베딩 방식을 바꿀 수 있어요")
     await _apply_embedding(db, rag, req)
@@ -228,7 +230,8 @@ async def save_target(
     bot_files = await gh.list_dir(repo.full_name, req.base_branch, BOTS_DIR)
     taken_bots = {n.removesuffix(".md") for n in bot_files}
 
-    await keys.lock_rag(db, rag)  # reloads the row: status and slugs are current from here on
+    # reloads the row: status and slugs are current from here on; 409 while a PR job runs
+    await lock_for_write(db, rag)
     if rag.status != "draft":
         raise ApiError(400, "VALIDATION_ERROR", "초안 상태에서만 대상 레포를 바꿀 수 있어요")
     if await _repo_taken(db, repo.id, rag.rag_id):
@@ -275,6 +278,7 @@ async def delete_rag(
     db: AsyncSession = Depends(get_session),
 ) -> Response:
     rag = await get_owned_rag(db, rag_id, user)
+    await lock_for_write(db, rag)  # 409 while a PR job is building from this RAG
     if rag.status != "draft":
         raise ApiError(409, "CONFLICT", "초안 상태의 RAG만 삭제할 수 있어요")
     await db.delete(rag)

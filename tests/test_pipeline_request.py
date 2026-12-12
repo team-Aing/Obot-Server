@@ -282,3 +282,18 @@ async def test_target_changed_during_github_calls_is_409(db, sessionmaker, user_
     gh.list_branches = switch_target
     res = await _post(user_client.client, rag_id)
     assert res.status_code == 409 and res.json()["error"]["code"] == "CONFLICT"
+
+
+@pytest.mark.parametrize("action", ["target", "embedding", "delete"])
+async def test_rag_writes_blocked_while_creating(db, user_client, gh, action):
+    rag = await make_rag(db, user_client.user)
+    rid = rag.rag_id
+    await _pr(db, rag, "creating")
+    c = user_client.client
+    if action == "target":
+        res = await c.put(f"/rags/{rid}/target", json={"repo": REPO, "base_branch": "main"})
+    elif action == "embedding":
+        res = await c.put(f"/rags/{rid}/embedding", json={"embedding_mode": "obot"})
+    else:
+        res = await c.delete(f"/rags/{rid}")
+    assert res.status_code == 409, res.text

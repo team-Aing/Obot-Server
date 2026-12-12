@@ -281,6 +281,13 @@ async def _succeed(factory: Factory, job: Job, result: Result) -> None:
         pr = await db.get(PullRequest, job.pr_id)
         rag = await db.get(Rag, pr.rag_id)
         await keys.lock_rag(db, rag)
+        await db.refresh(pr)
+        if pr.status != "creating":  # merged/closed on GitHub meanwhile: the webhook's state wins
+            log.info(
+                "PR %s left creating during its job (%s); result not recorded", pr.pr_id, pr.status
+            )
+            await db.commit()
+            return
         if pr.number is None:
             pr.number, pr.url, pr.mergeable = result.number, result.url, result.mergeable
         files = {f["path"]: f for f in pr.files or []}
@@ -328,6 +335,10 @@ async def _fail(factory: Factory, pr_id: str, code: str, message: str) -> None:
             return
         rag = await db.get(Rag, pr.rag_id)
         await keys.lock_rag(db, rag)
+        await db.refresh(pr)
+        if pr.status != "creating":  # merged/closed on GitHub meanwhile: the webhook's state wins
+            await db.commit()
+            return
         pr.error = {"code": code, "message": message}
         if pr.number is not None:
             pr.status = "open"

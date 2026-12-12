@@ -210,3 +210,39 @@ async def test_sweep_marks_interrupted(db, sessionmaker, user_client, number):
         assert (pr.status, rag.status) == ("failed", "failed")
     else:
         assert (pr.status, rag.status) == ("open", "draft")
+
+
+async def test_merge_webhook_during_push_wins(app, db, sessionmaker, user_client):
+    """The user merges on GitHub while an update is being pushed: the merge must not be lost,
+    and the job must not flip the PR back to open."""
+    import json
+
+    from app.routers import webhook
+
+    app.dependency_overrides[webhook.get_db_factory] = lambda: sessionmaker
+    rag = await make_rag(db, user_client.user, status="pr_open")
+    rag_id = rag.rag_id
+    old = await add_doc(db, rag, "products", shipped=True)
+    new = await add_doc(db, rag, "faq")
+    old_id, new_doc_id = old.doc_id, new.doc_id
+    pr = await _creating(db, rag, "update", number=7, doc_ids=[old_id])
+    fake = FakeDeps()
+    real_commit = fake.writer.commit_files
+
+    async def merge_then_commit(branch, base, fs, message):
+        payload = {"action": "closed", "pull_request": {"merged": True, "head": {"ref": branch}}}
+        res = await user_client.client.post(
+            "/github/webhook",
+            content=json.dumps(payload),
+            headers={"X-GitHub-Event": "pull_request", "Content-Type": "application/json"},
+        )
+        assert res.status_code == 204
+        return await real_commit(branch, base, fs, message)
+
+    fake.writer.commit_files = merge_then_commit
+    pr = await _run(sessionmaker, db, pr, fake)
+    assert pr.status == "merged" and pr.doc_ids == [old_id]
+    rag = await db.get(Rag, rag_id)
+    assert rag.status in ("merged", "changes_pending")
+    new = await db.get(Document, new_doc_id)
+    assert new.shipped is False  # its commit landed after the merge: still pending
