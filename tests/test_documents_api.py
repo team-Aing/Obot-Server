@@ -1,11 +1,12 @@
 import json
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import select, update
 
 from app.config import get_settings
 from app.documents import service
-from app.models import Bot, Document, PullRequest, Rag, new_id
+from app.models import Bot, Document, PullRequest, Rag, new_id, utcnow
 from tests.conftest import make_user, sign_in
 
 CSV = b"sku,price\nP1,100\nP2,200\n"
@@ -168,7 +169,7 @@ async def test_resume_processing_finishes_stuck_doc(db, rag, factory, storage_di
     path = service.source_path(doc)
     path.parent.mkdir(parents=True)
     path.write_bytes(CSV)
-    await service.resume_processing(factory)
+    await service.resume_processing(factory, utcnow() + timedelta(seconds=1))
     assert (await _doc(db, doc.doc_id)).status == "ok"
     rows = (await db.execute(select(Document).where(Document.status == "processing"))).all()
     assert rows == []
@@ -261,6 +262,7 @@ async def test_delete_last_doc_of_bot_409_lists_bot(db, user_client, rag):
 
 async def test_delete_shipped_records_slug(db, user_client, rag):
     a = await _upload_one(user_client, rag)
+    await db.execute(update(Document).where(Document.doc_id == a).values(shipped=True))
     await _add_pr(db, rag, "merged", [a])
     await db.execute(update(Rag).where(Rag.rag_id == rag.rag_id).values(status="merged"))
     await db.commit()
@@ -307,3 +309,45 @@ async def test_delete_or_replace_while_processing_409(db, user_client, rag):
     rid, did = rag.rag_id, doc.doc_id
     assert (await user_client.client.delete(f"/rags/{rid}/documents/{did}")).status_code == 409
     assert (await _put(user_client.client, rid, did, "a.csv", CSV)).status_code == 409
+
+
+async def test_delete_unshipped_doc_after_merge_records_nothing(db, user_client, rag):
+    await _add_pr(db, rag, "merged")
+    await db.execute(update(Rag).where(Rag.rag_id == rag.rag_id).values(status="merged"))
+    await db.commit()
+    rid = rag.rag_id
+    a = await _upload_one(user_client, rag)  # added after the merge, never in a PR
+    assert (await user_client.client.delete(f"/rags/{rid}/documents/{a}")).status_code == 204
+    db.expire_all()
+    assert (await db.get(Rag, rid)).deleted_slugs is None
+
+
+async def test_pending_deleted_slug_is_not_reused(db, user_client, rag):
+    await db.execute(update(Rag).where(Rag.rag_id == rag.rag_id).values(deleted_slugs=["products"]))
+    await db.commit()
+    res = await _post(user_client.client, rag.rag_id, [("products.csv", CSV)])
+    assert res.json()["documents"][0]["slug"] == "products-2"
+
+
+async def test_failed_upload_leaves_no_files(db, user_client, rag, storage_dir):
+    await _add_pr(db, rag, "creating")
+    res = await _post(user_client.client, rag.rag_id, [("a.csv", CSV)])
+    assert res.status_code == 409
+    assert not any((storage_dir / rag.rag_id).glob("*/source.*"))
+
+
+async def test_resume_skips_docs_newer_than_start(db, rag, factory):
+    doc = Document(
+        doc_id=new_id("doc_"),
+        rag_id=rag.rag_id,
+        name="a",
+        slug="a",
+        filename="a.csv",
+        format="csv",
+        status="processing",
+    )
+    db.add(doc)
+    await db.commit()
+    did = doc.doc_id
+    await service.resume_processing(factory, utcnow() - timedelta(hours=1))
+    assert (await _doc(db, did)).status == "processing"

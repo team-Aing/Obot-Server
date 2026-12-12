@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -56,28 +57,28 @@ def source_path(doc: Document) -> Path:
 # --- RAG-level rules -------------------------------------------------------------------------
 
 
-async def _pr_statuses(db: AsyncSession, rag: Rag) -> set[str]:
+async def lock_for_write(db: AsyncSession, rag: Rag) -> bool:
+    """Lock the RAG, refuse while a PR is being built, and return whether the RAG has shipped
+    (some PR reached GitHub: open or merged)."""
+    await keys.lock_rag(db, rag)
     rows = await db.execute(select(PullRequest.status).where(PullRequest.rag_id == rag.rag_id))
-    return set(rows.scalars())
-
-
-async def ensure_no_pr_creating(db: AsyncSession, rag: Rag) -> None:
-    if "creating" in await _pr_statuses(db, rag):
+    statuses = set(rows.scalars())
+    if "creating" in statuses:
         raise ApiError(409, "CONFLICT", "PR을 만드는 중이에요. 끝난 뒤 다시 시도해 주세요")
+    return bool({"open", "merged"} & statuses)
 
 
-async def is_shipped(db: AsyncSession, rag: Rag) -> bool:
-    """Shipped = some PR of this RAG reached GitHub (open or merged)."""
-    return bool({"open", "merged"} & await _pr_statuses(db, rag))
-
-
-async def mark_doc_written(db: AsyncSession, rag: Rag, doc: Document) -> None:
-    """A document changed after the RAG shipped: it is pending until a PR carries it (§5.2)."""
-    if not await is_shipped(db, rag):
-        return
-    doc.changed = True
+def mark_rag_pending(rag: Rag) -> None:
     if rag.status == "merged":
         rag.status = "changes_pending"
+
+
+async def mark_doc_written(db: AsyncSession, rag: Rag, doc: Document, shipped: bool) -> None:
+    """A document changed after the RAG shipped: it is pending until a PR carries it (§5.2)."""
+    if not shipped:
+        return
+    doc.changed = True
+    mark_rag_pending(rag)
     open_prs = await db.execute(
         select(PullRequest).where(PullRequest.rag_id == rag.rag_id, PullRequest.status == "open")
     )
@@ -147,13 +148,14 @@ async def parse_document(factory: Factory, doc_id: str) -> None:
         await db.commit()
 
 
-async def resume_processing(factory: Factory) -> None:
-    """Startup sweep: finish documents a restart left in `processing` (their source is on disk)."""
+async def resume_processing(factory: Factory, before: datetime) -> None:
+    """Startup sweep: finish documents a restart left in `processing` (their source is on disk).
+    `before` = server start, so uploads made after it keep their own background task."""
+    stuck = select(Document.doc_id).where(
+        Document.status == "processing", Document.updated_at < before
+    )
     async with factory() as db:
-        ids = (
-            await db.execute(select(Document.doc_id).where(Document.status == "processing"))
-        ).scalars()
-        ids = list(ids)
+        ids = list((await db.execute(stuck)).scalars())
     for doc_id in ids:
         await parse_document(factory, doc_id)
 
@@ -179,7 +181,8 @@ def doc_result(doc: Document) -> dict:
 
 async def _taken_slugs(db: AsyncSession, rag: Rag) -> set[str]:
     rows = await db.execute(select(Document.slug).where(Document.rag_id == rag.rag_id))
-    return set(rows.scalars())
+    # a slug whose folder a change PR will still delete must not be handed out again
+    return set(rows.scalars()) | set(rag.deleted_slugs or [])
 
 
 def _new_slug(filename: str, taken: set[str]) -> str:
@@ -187,10 +190,11 @@ def _new_slug(filename: str, taken: set[str]) -> str:
     return next_free(base, taken)
 
 
-async def _add_one(
-    db: AsyncSession, rag: Rag, upload: UploadFile, name: str | None, taken: set[str]
-) -> tuple[Document | None, dict | None, int]:
-    """Store one upload and create its row. Returns (doc, error result, size)."""
+Staged = tuple[Document | None, dict | None, int]  # (new row, error result, size)
+
+
+async def _stage(rag: Rag, upload: UploadFile, name: str | None) -> Staged:
+    """Copy one upload to disk before any lock is taken; the row is created later."""
     filename = clean_filename(upload.filename)
     fmt = detect_format(filename)
     if fmt is None:
@@ -198,6 +202,7 @@ async def _add_one(
     doc = Document(
         doc_id=new_id("doc_"),
         rag_id=rag.rag_id,
+        name=(name or filename)[:255],
         filename=filename,
         format=fmt,
         status="processing",
@@ -206,17 +211,22 @@ async def _add_one(
         fields=[],
     )
     try:
-        digest, size = await storage.save_upload(upload, source_path(doc), max_bytes())
+        doc.content_hash, size = await storage.save_upload(upload, source_path(doc), max_bytes())
     except storage.FileTooLarge:
         storage.remove_doc(rag.rag_id, doc.doc_id)
         return None, error_result(filename, "FILE_TOO_LARGE", too_large_message()), 0
-    doc.slug = _new_slug(filename, taken)
-    doc.name = (name or filename)[:255]
-    doc.content_hash = digest
-    taken.add(doc.slug)
-    db.add(doc)
-    await mark_doc_written(db, rag, doc)
     return doc, None, size
+
+
+async def _create_rows(db: AsyncSession, rag: Rag, docs: list[Document]) -> None:
+    shipped = await lock_for_write(db, rag)
+    taken = await _taken_slugs(db, rag)
+    for doc in docs:
+        doc.slug = _new_slug(doc.filename, taken)
+        taken.add(doc.slug)
+        db.add(doc)
+        await mark_doc_written(db, rag, doc, shipped)
+    await db.commit()
 
 
 async def add_documents(
@@ -227,17 +237,20 @@ async def add_documents(
     names: list[str] | None,
 ) -> tuple[list[dict], list[str]]:
     """Returns the §7.3 results in upload order and the doc ids left for background parsing."""
-    await keys.lock_rag(db, rag)
-    await ensure_no_pr_creating(db, rag)
-    taken = await _taken_slugs(db, rag)
-    added: list[tuple[Document | None, dict | None, int]] = []
-    for i, upload in enumerate(uploads):
-        name = names[i] if names and i < len(names) and names[i].strip() else None
-        added.append(await _add_one(db, rag, upload, name, taken))
-    await db.commit()
+    staged: list[Staged] = []
+    try:
+        for i, upload in enumerate(uploads):
+            name = names[i] if names and i < len(names) and names[i].strip() else None
+            staged.append(await _stage(rag, upload, name))
+        await _create_rows(db, rag, [doc for doc, _, _ in staged if doc is not None])
+    except BaseException:
+        for doc, _, _ in staged:
+            if doc is not None:
+                storage.remove_doc(rag.rag_id, doc.doc_id)
+        raise
 
     later = []
-    for doc, _err, size in added:
+    for doc, _err, size in staged:
         if doc is None:
             continue
         if size <= INLINE_MAX_BYTES:
@@ -245,7 +258,7 @@ async def add_documents(
             await db.refresh(doc)
         else:
             later.append(doc.doc_id)
-    return [err if doc is None else doc_result(doc) for doc, err, _size in added], later
+    return [err if doc is None else doc_result(doc) for doc, err, _size in staged], later
 
 
 # --- replace / delete ------------------------------------------------------------------------
@@ -266,41 +279,38 @@ async def get_processed_doc(db: AsyncSession, rag: Rag, doc_id: str) -> Document
     return doc
 
 
-async def _store_replacement(doc: Document, upload: UploadFile, fmt: str) -> tuple[str, int]:
-    """Write next to the old file first, so an oversized upload leaves the document intact."""
-    directory = storage.doc_dir(doc.rag_id, doc.doc_id)
-    incoming = directory / "incoming"
-    try:
-        digest, size = await storage.save_upload(upload, incoming, max_bytes())
-    except storage.FileTooLarge:
-        raise ApiError(413, "FILE_TOO_LARGE", too_large_message()) from None
+def _swap_in(directory: Path, fmt: str) -> None:
+    """Replace the old source with the staged upload (after the row is committed)."""
     for old in directory.glob("source.*"):
         old.unlink()
-    incoming.rename(directory / f"source.{fmt}")
-    return digest, size
+    (directory / "incoming").rename(directory / f"source.{fmt}")
 
 
 async def replace_document(
     db: AsyncSession, factory: Factory, rag: Rag, doc_id: str, upload: UploadFile
 ) -> tuple[dict, bool]:
     """Returns the response body and whether parsing still has to run in the background."""
-    await keys.lock_rag(db, rag)
-    await ensure_no_pr_creating(db, rag)
-    doc = await get_processed_doc(db, rag, doc_id)
     filename = clean_filename(upload.filename)
     fmt = detect_format(filename)
     if fmt is None:
         raise ApiError(422, "INVALID_FILE", INVALID_TYPE)
-    digest, size = await _store_replacement(doc, upload, fmt)
+    shipped = await lock_for_write(db, rag)
+    doc = await get_processed_doc(db, rag, doc_id)
+    directory = storage.doc_dir(rag.rag_id, doc_id)
+    try:
+        digest, size = await storage.save_upload(upload, directory / "incoming", max_bytes())
+    except storage.FileTooLarge:
+        raise ApiError(413, "FILE_TOO_LARGE", too_large_message()) from None
     doc.filename, doc.format, doc.content_hash = filename, fmt, digest
     doc.status, doc.progress, doc.error = "processing", 0, None
-    await mark_doc_written(db, rag, doc)
+    await mark_doc_written(db, rag, doc, shipped)
     await db.commit()
+    _swap_in(directory, fmt)
     if size > INLINE_MAX_BYTES:
-        return {"doc_id": doc.doc_id, "status": "processing", "progress": 0}, True
-    await parse_document(factory, doc.doc_id)
+        return {"doc_id": doc_id, "status": "processing", "progress": 0}, True
+    await parse_document(factory, doc_id)
     await db.refresh(doc)
-    body = {"doc_id": doc.doc_id, "status": doc.status}
+    body = {"doc_id": doc_id, "status": doc.status}
     return body | ({"records": doc.records} if doc.status == "ok" else {"error": doc.error}), False
 
 
@@ -323,14 +333,12 @@ async def _detach_from_bots(db: AsyncSession, rag: Rag, doc_id: str) -> None:
 
 
 async def delete_document(db: AsyncSession, rag: Rag, doc_id: str) -> None:
-    await keys.lock_rag(db, rag)
-    await ensure_no_pr_creating(db, rag)
+    await lock_for_write(db, rag)
     doc = await get_processed_doc(db, rag, doc_id)
     await _detach_from_bots(db, rag, doc_id)
-    if await is_shipped(db, rag):
+    if doc.shipped:  # only a folder a PR actually committed needs removing from the repo
         rag.deleted_slugs = [*(rag.deleted_slugs or []), doc.slug]
-        if rag.status == "merged":
-            rag.status = "changes_pending"
+        mark_rag_pending(rag)
     await db.delete(doc)
     await db.commit()
     storage.remove_doc(rag.rag_id, doc_id)

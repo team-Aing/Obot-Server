@@ -1,12 +1,13 @@
 """Raw uploads and parsed records on disk (spec §3: files never go into MySQL)."""
 
+import asyncio
 import hashlib
 import json
 import os
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from fastapi import UploadFile
 
@@ -24,21 +25,26 @@ def doc_dir(rag_id: str, doc_id: str) -> Path:
     return get_settings().storage_dir / rag_id / doc_id
 
 
-async def save_upload(upload: UploadFile, dest: Path, max_bytes: int) -> tuple[str, int]:
-    """Stream to `dest`, stopping as soon as the limit is passed. Returns (sha256, size)."""
+def _copy_limited(src: BinaryIO, dest: Path, max_bytes: int) -> tuple[str, int]:
     dest.parent.mkdir(parents=True, exist_ok=True)
     digest, size = hashlib.sha256(), 0
     with dest.open("wb") as out:
-        while chunk := await upload.read(CHUNK):
+        while chunk := src.read(CHUNK):
             size += len(chunk)
             if size > max_bytes:
                 break
             digest.update(chunk)
             out.write(chunk)
     if size > max_bytes:
-        os.remove(dest)  # small local file; not worth a thread hop
+        dest.unlink(missing_ok=True)
         raise FileTooLarge
     return digest.hexdigest(), size
+
+
+async def save_upload(upload: UploadFile, dest: Path, max_bytes: int) -> tuple[str, int]:
+    """Copy to `dest` in a thread (up to 50 MB of disk I/O and hashing), stopping as soon as the
+    limit is passed. Returns (sha256, size)."""
+    return await asyncio.to_thread(_copy_limited, upload.file, dest, max_bytes)
 
 
 def _write_atomic(path: Path, text: str) -> None:

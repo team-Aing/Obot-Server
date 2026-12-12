@@ -14,6 +14,7 @@ from app.config import require_database_url
 from app.db import get_session, get_sessionmaker
 from app.documents import service as documents_service
 from app.errors import ErrorRes, error_response, install_error_handlers
+from app.models import utcnow
 from app.routers import admin, rags
 from app.routers.auth import router as auth_router
 from app.routers.bots import router as bots_router
@@ -30,7 +31,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     require_database_url()
     keys.check_master_key()
     # documents a restart left half-parsed finish in the background (design: startup sweep)
-    resume = asyncio.create_task(documents_service.resume_processing(get_sessionmaker()))
+    started = utcnow()
+    resume = asyncio.create_task(documents_service.resume_processing(get_sessionmaker(), started))
     yield
     resume.cancel()
 

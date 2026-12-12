@@ -17,6 +17,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.dialects import mysql
 from sqlalchemy.orm import Mapped, mapped_column
@@ -123,6 +124,8 @@ class Document(Base):
     status: Mapped[str] = mapped_column(String(16), default="processing")
     progress: Mapped[int] = mapped_column(Integer, default=0)
     changed: Mapped[bool] = mapped_column(Boolean, default=False)
+    # set when a PR job commits this document; deleting a shipped document removes its folder
+    shipped: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     error: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     storage_path: Mapped[str | None] = mapped_column(String(512))
     content_hash: Mapped[str | None] = mapped_column(String(64))
@@ -169,6 +172,8 @@ class PullRequest(Base):
     # what this PR carries, so the merge webhook (§5.2) updates exactly these
     doc_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
     bot_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    # data folders this PR deleted, so its merge clears exactly these from rags.deleted_slugs
+    removed_slugs: Mapped[list[str] | None] = mapped_column(JSON)
     mergeable: Mapped[bool | None] = mapped_column(Boolean)
     error: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(ts(), default=utcnow, index=True)
