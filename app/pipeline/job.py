@@ -27,7 +27,13 @@ from app.pipeline.embed import EmbedError
 from app.pipeline.files import DocBuild, FileSet, build_file_set, env_names, user_file_paths
 from app.pipeline.github_write import GitHubWriteError, RepoWriter
 from app.pipeline.limits import FILLS, JOBS
-from app.pipeline.service import STEPS, rag_docs, select_changes
+from app.pipeline.service import (
+    DEFAULT_LANGUAGE,
+    DEFAULT_TONE,
+    STEPS,
+    rag_docs,
+    select_changes,
+)
 from app.templating import DocSlots, build_index_files, prepare_index, render_bot
 
 log = logging.getLogger(__name__)
@@ -103,7 +109,8 @@ def _render_bots(bots: list[Bot], slugs: dict[str, str]) -> dict[str, str]:
     out: dict[str, str] = {}
     for b in bots:
         doc_slugs = [slugs[d] for d in b.doc_ids]
-        out |= render_bot(b.slug, doc_slugs, b.tone, b.language, b.system_prompt or "")
+        tone, language = b.tone or DEFAULT_TONE, b.language or DEFAULT_LANGUAGE  # F-11 defaults
+        out |= render_bot(b.slug, doc_slugs, tone, language, b.system_prompt or "")
     return out
 
 
@@ -141,6 +148,12 @@ async def _load(db: AsyncSession, pr: PullRequest) -> Job:
 # --- steps ----------------------------------------------------------------------------------
 
 
+async def _still_creating(factory: Factory, pr_id: str) -> bool:
+    async with factory() as db:
+        pr = await db.get(PullRequest, pr_id)
+        return pr is not None and pr.status == "creating"
+
+
 async def _progress(factory: Factory, pr_id: str, done: int) -> None:
     step = STEPS[min(done, len(STEPS) - 1)]
     async with factory() as db:
@@ -149,18 +162,22 @@ async def _progress(factory: Factory, pr_id: str, done: int) -> None:
         await db.commit()
 
 
-async def _organize(doc: DocIn, deps: JobDeps) -> tuple[DocIn, list[dict], DocSlots]:
-    records = await asyncio.to_thread(storage.read_records, doc.directory)
+async def _fill(doc: DocIn, deps: JobDeps) -> DocSlots:
+    """Cached fill, or a Claude call. Records are read inside FILLS, so at most that many
+    documents' records are in memory at once during this step."""
     slots = cache.load_fill(doc.content_hash)
-    if slots is None:
+    if slots is not None:
+        return slots
+    async with FILLS:
+        records = await asyncio.to_thread(storage.read_records, doc.directory)
         schema = await asyncio.to_thread(storage.read_schema, doc.directory)
-        async with FILLS:
-            slots = await deps.fill(doc.name, doc.filename, schema, records)
-        cache.save_fill(doc.content_hash, slots)
-    return doc, records, slots
+        slots = await deps.fill(doc.name, doc.filename, schema, records)
+    cache.save_fill(doc.content_hash, slots)
+    return slots
 
 
-async def _index(job: Job, doc: DocIn, records: list[dict], slots: DocSlots, deps: JobDeps):
+async def _index(job: Job, doc: DocIn, slots: DocSlots, deps: JobDeps) -> DocBuild:
+    records = await asyncio.to_thread(storage.read_records, doc.directory)
     recs, chunks = await asyncio.to_thread(prepare_index, records, slots)
     vectors = None
     if job.mode == "obot":
@@ -176,8 +193,9 @@ async def _index(job: Job, doc: DocIn, records: list[dict], slots: DocSlots, dep
 
 
 def _clean(text: str, limit: int = 100) -> str:
-    """User-supplied names inside Markdown: one line, no code spans."""
-    return " ".join(text.replace("`", "").split())[:limit]
+    """User-supplied names inside Markdown: one line, no code spans or links, no @mentions."""
+    text = text.translate({ord(c): None for c in "`[]"}).replace("@", "@\u200b")
+    return " ".join(text.split())[:limit]
 
 
 def pr_title(job: Job) -> str:
@@ -218,7 +236,7 @@ def pr_body(job: Job, docs: list[DocBuild], notes: list[str]) -> str:
 
 async def _commit_and_open(
     job: Job, builds: list[DocBuild], deps: JobDeps, factory: Factory
-) -> Result:
+) -> Result | None:
     target = job.target
     writer = await deps.writer_for(target["repo"])
     ref = job.branch if await writer.branch_sha(job.branch) else target["base_branch"]
@@ -238,6 +256,8 @@ async def _commit_and_open(
             bot_only=job.pr_type == "bot",
         )
     )
+    if not await _still_creating(factory, job.pr_id):
+        return None  # merged/closed on GitHub meanwhile: don't push (or recreate the branch)
     title = pr_title(job)
     _, paths = await writer.commit_files(job.branch, target["base_branch"], fs, title)
     await _progress(factory, job.pr_id, 3)
@@ -259,14 +279,14 @@ async def _run(factory: Factory, pr_id: str, deps: JobDeps) -> None:
 
     builds: list[DocBuild] = []
     if job.pr_type != "bot":
-        organized = await asyncio.gather(*(_organize(d, deps) for d in job.docs))
+        all_slots = await asyncio.gather(*(_fill(d, deps) for d in job.docs))
         await _progress(factory, pr_id, 1)
-        for i, (doc, records, slots) in enumerate(organized):
-            builds.append(await _index(job, doc, records, slots, deps))
-            organized[i] = None  # release this document's records before the next one
+        for doc, slots in zip(job.docs, all_slots, strict=True):  # one document in memory at a time
+            builds.append(await _index(job, doc, slots, deps))
         await _progress(factory, pr_id, 2)
     result = await _commit_and_open(job, builds, deps, factory)
-    await _succeed(factory, job, result)
+    if result is not None:
+        await _succeed(factory, job, result)
 
 
 # --- outcome --------------------------------------------------------------------------------

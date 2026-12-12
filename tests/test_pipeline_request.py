@@ -201,13 +201,30 @@ async def test_bot_invalid_lists_bots(db, user_client, gh):
     ]
 
 
-async def test_null_tone_language_defaulted(db, user_client, gh):
+async def test_null_tone_language_accepted(db, user_client, gh):
     rag = await make_rag(db, user_client.user)
     doc = await add_doc(db, rag, "products")
     bot = await add_bot(db, rag, "shop", [doc.doc_id], tone=None, language=None)
     assert (await _post(user_client.client, rag.rag_id)).status_code == 202
     await db.refresh(bot)
-    assert (bot.tone, bot.language) == ("friendly", "ko")
+    assert (bot.tone, bot.language) == (None, None)  # defaults apply when rendering only
+
+
+async def test_create_after_closed_pr_gets_fresh_branch(db, user_client, gh):
+    gh.branches[REPO].add("obot/sangpum-annae")
+    rag = await make_rag(db, user_client.user)
+    await add_doc(db, rag, "products", shipped=True)
+    await _pr(db, rag, "closed")
+    res = await _post(user_client.client, rag.rag_id)
+    assert res.status_code == 202 and res.json()["branch"] == "obot/sangpum-annae-2"
+
+
+async def test_explicit_branch_of_closed_pr_is_409(db, user_client, gh):
+    rag = await make_rag(db, user_client.user)
+    await add_doc(db, rag, "products")
+    await _pr(db, rag, "closed", branch="obot/old")
+    res = await _post(user_client.client, rag.rag_id, head_branch="obot/old")
+    assert res.status_code == 409 and res.json()["error"]["code"] == "BRANCH_EXISTS"
 
 
 async def test_bot_pr_needs_shipped_documents(db, user_client, gh):

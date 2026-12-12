@@ -7,6 +7,7 @@ import pytest
 
 from app import github_client
 from app.pipeline import github_write as gw
+from app.pipeline import retry
 from app.pipeline.files import FileSet
 
 TOKEN = "ghs_testtoken0000000000000000"  # noqa: S105 - fake
@@ -23,6 +24,7 @@ class FakeRepo:
         self.pulls: list[dict] = []
         self.calls: list[tuple[str, str, dict | None]] = []
         self.fail: dict[tuple[str, str], int] = {}
+        self.truncated = False
         self._ids = itertools.count(1)
         base = self._commit({"README.md": b"hi\n", "obot_rag/data/old/a.json": b"{}"}, None)
         self.refs["main"] = base
@@ -42,9 +44,12 @@ class FakeRepo:
         self.commits[sha] = {"tree": self._tree(shas), "parents": [parent] if parent else []}
         return sha
 
-    def files_at(self, ref: str) -> dict[str, bytes]:
-        tree = self.trees[self.commits[self.refs[ref]]["tree"]]
+    def _files_of(self, commit: str) -> dict[str, bytes]:
+        tree = self.trees[self.commits[commit]["tree"]]
         return {p: self.blobs[s] for p, s in tree.items()}
+
+    def files_at(self, ref: str) -> dict[str, bytes]:
+        return self._files_of(self.refs[ref])
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         assert request.headers["authorization"] == f"Bearer {TOKEN}"
@@ -65,7 +70,9 @@ class FakeRepo:
         if m == "GET" and path.startswith("/git/trees/"):
             t = self.trees[path.rsplit("/", 1)[1]]
             entries = [{"path": p, "type": "blob", "sha": s} for p, s in t.items()]
-            return httpx.Response(200, json={"tree": entries, "truncated": False})
+            if self.truncated:
+                entries = entries[:1]
+            return httpx.Response(200, json={"tree": entries, "truncated": self.truncated})
         if m == "POST" and path == "/git/blobs":
             data = base64.b64decode(body["content"])
             self.blobs[gw.git_blob_sha(data)] = data
@@ -90,10 +97,23 @@ class FakeRepo:
             self.refs[path.removeprefix("/git/refs/heads/")] = body["sha"]
             return httpx.Response(200, json={})
         if m == "GET" and path.startswith("/contents/"):
-            files = self.files_at(request.url.params["ref"])
-            data = files.get(path.removeprefix("/contents/"))
+            ref = request.url.params["ref"]
+            ref = ref if ref in self.commits else self.refs[ref]
+            files = self._files_of(ref)
+            target = path.removeprefix("/contents/")
+            data = files.get(target)
             if data is None:
-                return httpx.Response(404)
+                inside = [
+                    p
+                    for p in files
+                    if p.startswith(target + "/") and "/" not in p[len(target) + 1 :]
+                ]
+                if not inside:
+                    return httpx.Response(404)
+                listing = [
+                    {"type": "file", "path": p, "sha": gw.git_blob_sha(files[p])} for p in inside
+                ]
+                return httpx.Response(200, json=listing)
             return httpx.Response(200, json={"content": base64.b64encode(data).decode()})
         if m == "POST" and path == "/pulls":
             if any(p["head"] == body["head"] for p in self.pulls):
@@ -113,7 +133,7 @@ def repo(monkeypatch):
     async def no_sleep(_):
         return None
 
-    monkeypatch.setattr(gw, "_sleep", no_sleep)
+    monkeypatch.setattr(retry, "_sleep", no_sleep)
     return FakeRepo()
 
 
@@ -208,7 +228,7 @@ async def test_errors_hide_token(repo, writer):
     with pytest.raises(gw.GitHubWriteError) as err:
         await writer.commit_files("obot/x", "main", _fs({"a": b"1"}), "m")
     assert TOKEN not in str(err.value) and "http" not in str(err.value)
-    assert len(_posts(repo, "/git/blobs")) == 1 + gw.RETRIES
+    assert len(_posts(repo, "/git/blobs")) == 1 + retry.RETRIES
 
 
 async def test_repo_installation_token(monkeypatch):
@@ -234,3 +254,19 @@ async def test_repo_installation_token(monkeypatch):
         "repositories": ["shop"],
         "permissions": {"contents": "write", "pull_requests": "write"},
     }
+
+
+async def test_truncated_listing_still_syncs_owned_folders(repo, writer):
+    repo.truncated = True
+    _, paths = await writer.commit_files(
+        "obot/x", "main", _fs({"README.md": b"hi\n"}, ["obot_rag/data/old"]), "rm"
+    )
+    assert "obot_rag/data/old/a.json" not in repo.files_at("obot/x")
+    assert "obot_rag/data/old/a.json" in paths
+
+
+@pytest.mark.parametrize("branch", ["main", "feature/x"])
+async def test_refuses_non_obot_branch(repo, writer, branch):
+    with pytest.raises(gw.GitHubWriteError):
+        await writer.commit_files(branch, "main", _fs({"a": b"1"}), "m")
+    assert not _posts(repo, "/git/blobs")

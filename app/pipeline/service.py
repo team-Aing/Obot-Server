@@ -92,12 +92,10 @@ async def select_changes(db: AsyncSession, rag: Rag, pr_type: str, bot_id: str |
 
 
 def check_bots(bots: list[Bot], docs_by_id: dict[str, Document], require_shipped: bool) -> None:
-    """Every bot a PR ships must render (`render_bot`): defaults for null tone/language,
-    400 BOT_INVALID for a bad slug or no (existing) documents."""
+    """Every bot a PR ships must render: 400 BOT_INVALID for a bad slug or no (existing, and for
+    a bot PR shipped) documents. Null tone/language get defaults at render time (job)."""
     invalid = []
     for bot in bots:
-        bot.tone = bot.tone or DEFAULT_TONE
-        bot.language = bot.language or DEFAULT_LANGUAGE
         docs = [docs_by_id.get(d) for d in bot.doc_ids or []]
         if (
             not SLUG_RE.fullmatch(bot.slug)
@@ -144,25 +142,28 @@ def _pick_branch(
     open_pr: PullRequest | None,
     remote: set[str],
 ) -> str:
+    """§7.3: push to the open PR; a retry reuses its failed branch; after a merged/closed PR the
+    next one gets a free suffix; otherwise a branch nobody owns, else 409 BRANCH_EXISTS."""
     if open_pr is not None:
         return open_pr.branch
-    own = {p.branch for p in prs}
     latest = max(prs, key=lambda p: p.created_at, default=None)
-    if latest is not None and latest.status == "failed" and req.head_branch is None:
-        return latest.branch  # a retry commits on top of its own branch
+    if req.head_branch is None and latest is not None and latest.status == "failed":
+        return latest.branch  # commits on top of its own branch
+    retry = {p.branch for p in prs if p.status == "failed"}
+    taken = (remote - retry) | {p.branch for p in prs if p.status in ("merged", "closed")}
     head = req.head_branch or rag.target["head_branch"]
-    if req.type == "create":
-        if head in remote and head not in own:
-            raise ApiError(
-                409,
-                "BRANCH_EXISTS",
-                f"브랜치 '{head}'가 이미 있어요",
-                suggested_branch=next_free(head, remote | own, BRANCH_MAX),
-            )
-        if req.head_branch:
-            rag.target = {**rag.target, "head_branch": head}
-        return head
-    return next_free(head, remote | own, BRANCH_MAX)  # after a merged/closed PR
+    if req.head_branch is None and latest is not None:  # the last PR was merged or closed
+        return next_free(head, taken | retry, BRANCH_MAX)
+    if head in taken:
+        raise ApiError(
+            409,
+            "BRANCH_EXISTS",
+            f"브랜치 '{head}'가 이미 있어요",
+            suggested_branch=next_free(head, taken | retry, BRANCH_MAX),
+        )
+    if req.head_branch:
+        rag.target = {**rag.target, "head_branch": head}
+    return head
 
 
 async def enqueue_pr(

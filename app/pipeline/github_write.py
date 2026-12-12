@@ -11,22 +11,21 @@ import httpx
 
 from app.errors import ApiError
 from app.github_client import GitHubAppClient
+from app.pipeline import retry
 from app.pipeline.files import FileSet
 from app.pipeline.limits import BLOBS
 
 log = logging.getLogger(__name__)
 
 API = "https://api.github.com"
-RETRIES = 2
-_RETRY_STATUS = {500, 502, 503, 504}
 
 
 class GitHubWriteError(Exception):
     """A GitHub write failed. The message is safe to show users (no token, URL, or body)."""
 
 
-async def _sleep(seconds: float) -> None:  # patched in tests
-    await asyncio.sleep(seconds)
+def _in_dirs(path: str, dirs: list[str]) -> bool:
+    return any(path.startswith(d + "/") for d in dirs)
 
 
 def git_blob_sha(data: bytes) -> str:
@@ -46,23 +45,17 @@ class RepoWriter:
         self._client = client
 
     async def _request(self, method: str, path: str, ok=(200, 201), **kw) -> httpx.Response:
-        for attempt in range(RETRIES + 1):
-            try:
-                r = await self._client.request(
-                    method, self._base + path, headers=self._headers, timeout=120, **kw
-                )
-            except httpx.HTTPError as e:
-                status: int | str = type(e).__name__
-            else:
-                if r.status_code in ok:
-                    return r
-                status = r.status_code
-                if status not in _RETRY_STATUS:
-                    break
-            if attempt < RETRIES:
-                await _sleep(2**attempt)
-        log.warning("github %s %s failed: %s", method, path.split("?")[0][:80], status)
-        raise GitHubWriteError("GitHub에 쓰지 못했어요. 잠시 뒤 다시 시도해 주세요")
+        r = await retry.send(
+            lambda: self._client.request(
+                method, self._base + path, headers=self._headers, timeout=120, **kw
+            ),
+            label=f"github {method} {path.split('?')[0][:60]}",
+            ok=ok,
+            retry_on=frozenset({500, 502, 503, 504}),
+        )
+        if r is None:
+            raise GitHubWriteError("GitHub에 쓰지 못했어요. 잠시 뒤 다시 시도해 주세요")
+        return r
 
     async def branch_sha(self, branch: str) -> str | None:
         r = await self._request("GET", f"/git/ref/heads/{quote(branch, safe='/')}", ok=(200, 404))
@@ -91,6 +84,17 @@ class RepoWriter:
             return tree_sha, None
         return tree_sha, {e["path"]: e["sha"] for e in listing["tree"] if e["type"] == "blob"}
 
+    async def _dir_blobs(self, ref: str, dirs: list[str]) -> dict[str, str]:
+        """{path: blob sha} of the files directly under each dir (missing dir → none)."""
+        found: dict[str, str] = {}
+        for d in dirs:
+            r = await self._request(
+                "GET", f"/contents/{quote(d, safe='/')}", ok=(200, 404), params={"ref": ref}
+            )
+            if r.status_code == 200 and isinstance(r.json(), list):
+                found |= {e["path"]: e["sha"] for e in r.json() if e.get("type") == "file"}
+        return found
+
     async def _blob(self, data: bytes) -> str:
         async with BLOBS:  # bounds memory too: base64 of up to 45 MB shards
             body = {"content": base64.b64encode(data).decode(), "encoding": "base64"}
@@ -101,20 +105,23 @@ class RepoWriter:
     ) -> tuple[str, list[str]]:
         """One commit on `branch` (created from `base_branch` if missing). Returns the branch tip
         and the paths it changed or removed; no commit is made when nothing would change."""
+        if not branch.startswith("obot/") or branch == base_branch:  # §1: only OBot's branches
+            raise GitHubWriteError("OBot 브랜치(obot/…)에만 쓸 수 있어요")
         head = await self.branch_sha(branch)
         parent = head or await self.branch_sha(base_branch)
         if parent is None:
             raise GitHubWriteError(f"base 브랜치 '{base_branch}'를 찾을 수 없어요")
         tree_sha, existing = await self._tree(parent)
+        complete = existing is not None
+        if not complete:  # huge repo: GitHub truncated the listing; list the folders we own
+            existing = await self._dir_blobs(parent, fs.sync_dirs)
 
-        changed = [
-            p for p, d in fs.files.items() if existing is None or existing.get(p) != git_blob_sha(d)
-        ]
-        removed = [
-            p
-            for p in (existing or {})
-            if any(p.startswith(d + "/") for d in fs.sync_dirs) and p not in fs.files
-        ]
+        def unchanged(path: str, data: bytes) -> bool:
+            known = complete or _in_dirs(path, fs.sync_dirs)
+            return known and existing.get(path) == git_blob_sha(data)
+
+        changed = [p for p, d in fs.files.items() if not unchanged(p, d)]
+        removed = [p for p in existing if _in_dirs(p, fs.sync_dirs) and p not in fs.files]
         if changed or removed:
             shas = await asyncio.gather(*(self._blob(fs.files[p]) for p in changed))
             entries = [

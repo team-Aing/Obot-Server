@@ -8,6 +8,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request, Respon
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app import keys
 from app.config import get_settings
 from app.db import get_sessionmaker
 from app.errors import ApiError
@@ -49,6 +50,25 @@ async def github_webhook(
     return Response(status_code=204)
 
 
+async def _find_pr(
+    db: AsyncSession, head_branch: str, repo_name: str
+) -> tuple[PullRequest | None, Rag | None]:
+    """The OBot PR for this branch in this repo (branch names repeat across repos), locked.
+    "creating": an update is being pushed to the open PR right now (Task 1 job)."""
+    live = ("open", "creating")
+    result = await db.execute(
+        select(PullRequest).where(PullRequest.branch == head_branch, PullRequest.status.in_(live))
+    )
+    for pr in result.scalars().all():
+        rag = await db.get(Rag, pr.rag_id)
+        if rag is None or (rag.target or {}).get("repo", "").lower() != repo_name:
+            continue
+        await keys.lock_rag(db, rag)  # serializes with the PR job's own status writes
+        await db.refresh(pr)
+        return (pr, rag) if pr.status in live else (None, None)
+    return None, None
+
+
 async def _on_pull_request(payload: dict, db_factory: async_sessionmaker[AsyncSession]) -> None:
     if payload.get("action") != "closed":
         return
@@ -56,22 +76,11 @@ async def _on_pull_request(payload: dict, db_factory: async_sessionmaker[AsyncSe
     pr_data = payload.get("pull_request", {})
     head_branch: str = pr_data.get("head", {}).get("ref", "")
     merged: bool = pr_data.get("merged", False)
+    repo_name: str = (payload.get("repository") or {}).get("full_name", "").lower()
 
     async with db_factory() as db:
-        result = await db.execute(
-            select(PullRequest).where(
-                PullRequest.branch == head_branch,
-                # "creating": an update is being pushed to this open PR right now (Task 1 job)
-                PullRequest.status.in_(("open", "creating")),
-            )
-        )
-        pr = result.scalars().first()
+        pr, rag = await _find_pr(db, head_branch, repo_name)
         if pr is None:
-            await db.commit()
-            return
-
-        rag = await db.get(Rag, pr.rag_id)
-        if rag is None:
             await db.commit()
             return
 

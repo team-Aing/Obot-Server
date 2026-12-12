@@ -1,6 +1,7 @@
 """FastAPI app factory."""
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -25,6 +26,8 @@ from app.routers.pull_requests import router as pull_requests_router
 from app.routers.users import router as users_router
 from app.routers.webhook import router as webhook_router
 
+log = logging.getLogger(__name__)
+
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -33,7 +36,10 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     keys.check_master_key()
     # documents a restart left half-parsed finish in the background (design: startup sweep)
     started = utcnow()
-    await pr_job.sweep_interrupted(get_sessionmaker())  # PR jobs a restart cut off
+    try:  # PR jobs a restart cut off; MySQL being down must not stop startup (/health says 503)
+        await pr_job.sweep_interrupted(get_sessionmaker())
+    except Exception:
+        log.exception("startup sweep of interrupted PR jobs failed")
     resume = asyncio.create_task(documents_service.resume_processing(get_sessionmaker(), started))
     yield
     resume.cancel()

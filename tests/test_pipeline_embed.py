@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from app.config import get_settings
-from app.pipeline import embed
+from app.pipeline import embed, retry
 
 
 @pytest.fixture(autouse=True)
@@ -17,7 +17,7 @@ def settings(monkeypatch):
     async def no_sleep(_):
         return None
 
-    monkeypatch.setattr(embed, "_sleep", no_sleep)
+    monkeypatch.setattr(retry, "_sleep", no_sleep)
     yield
     get_settings.cache_clear()
 
@@ -87,7 +87,7 @@ async def test_5xx_retried():
     calls.clear()
     with pytest.raises(embed.EmbedError):
         await _embed(lambda r: httpx.Response(503), ["1"], calls)
-    assert len(calls) == 1 + embed.RETRIES
+    assert len(calls) == 1 + retry.RETRIES
 
 
 async def test_key_header_only_when_set(monkeypatch):

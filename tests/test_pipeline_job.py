@@ -178,12 +178,13 @@ async def test_names_are_sanitized_in_body(db, sessionmaker, user_client):
     rag = await make_rag(db, user_client.user)
     doc = await add_doc(db, rag, "products")
     bot = await add_bot(db, rag, "shop", [doc.doc_id])
-    bot.name = "봇`\n## 가짜 제목"
+    bot.name = "봇`\n## 가짜 제목 @team [x](http://e.vil)"
     await db.commit()
     fake = FakeDeps()
     await _run(sessionmaker, db, await _creating(db, rag), fake)
     (body,) = fake.writer.pulls
     assert "\n## 가짜 제목" not in body and "봇 ## 가짜 제목" in body
+    assert "@team" not in body and "](http" not in body
 
 
 async def test_job_ignores_non_creating_pr(db, sessionmaker, user_client):
@@ -230,7 +231,11 @@ async def test_merge_webhook_during_push_wins(app, db, sessionmaker, user_client
     real_commit = fake.writer.commit_files
 
     async def merge_then_commit(branch, base, fs, message):
-        payload = {"action": "closed", "pull_request": {"merged": True, "head": {"ref": branch}}}
+        payload = {
+            "action": "closed",
+            "repository": {"full_name": "acme/shop-api"},
+            "pull_request": {"merged": True, "head": {"ref": branch}},
+        }
         res = await user_client.client.post(
             "/github/webhook",
             content=json.dumps(payload),
@@ -246,3 +251,34 @@ async def test_merge_webhook_during_push_wins(app, db, sessionmaker, user_client
     assert rag.status in ("merged", "changes_pending")
     new = await db.get(Document, new_doc_id)
     assert new.shipped is False  # its commit landed after the merge: still pending
+
+
+async def test_null_tone_language_rendered_with_defaults(db, sessionmaker, user_client):
+    rag = await make_rag(db, user_client.user)
+    doc = await add_doc(db, rag, "products")
+    await add_bot(db, rag, "shop", [doc.doc_id], tone=None, language=None)
+    fake = FakeDeps()
+    pr = await _run(sessionmaker, db, await _creating(db, rag), fake)
+    assert pr.status == "open"
+    ((_, fs),) = fake.writer.commits
+    bot_md = fs.files["obot_rag/bots/shop.md"].decode()
+    assert "friendly" in bot_md and "ko" in bot_md
+
+
+async def test_merge_before_commit_skips_push(db, sessionmaker, user_client):
+    rag = await make_rag(db, user_client.user, status="pr_open")
+    await add_doc(db, rag, "faq")
+    pr = await _creating(db, rag, "update", number=7)
+    pr_id = pr.pr_id
+    fake = FakeDeps()
+    real_fill = fake.fill
+
+    async def fill_then_merge(*args):
+        async with sessionmaker() as other:
+            (await other.get(PullRequest, pr_id)).status = "merged"
+            await other.commit()
+        return await real_fill(*args)
+
+    fake.fill = fill_then_merge
+    pr = await _run(sessionmaker, db, pr, fake)
+    assert pr.status == "merged" and fake.writer.commits == []

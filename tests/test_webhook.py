@@ -13,12 +13,16 @@ from app.config import get_settings
 from app.models import Bot, Document, GithubInstallation, PullRequest, Rag, new_id, utcnow
 from tests.conftest import make_user
 
+REPO = "acme/shop"
+
 
 def _sign(body: bytes, secret: str = "test_secret") -> str:  # noqa: S107
     return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
 
 
 def _post_webhook(client, payload: dict, *, event: str, secret: str = "test_secret"):  # noqa: S107
+    if event == "pull_request":
+        payload = {"repository": {"full_name": REPO}} | payload
     body = json.dumps(payload).encode()
     return client.post(
         "/github/webhook",
@@ -67,6 +71,7 @@ async def _make_rag(db: AsyncSession, user_id: str, *, status: str = "pr_open") 
         name="shop",
         status=status,
         embedding_mode="obot",
+        target={"repo": REPO, "base_branch": "main", "head_branch": "obot/shop"},
     )
     db.add(rag)
     await db.flush()
@@ -426,3 +431,23 @@ async def test_pr_merged_clears_deleted_slugs(webhook_client, db):
     assert (await _post_webhook(webhook_client, payload, event="pull_request")).status_code == 204
     await db.refresh(rag)
     assert rag.deleted_slugs == ["later"]  # deleted after this PR's commit: still pending
+
+
+async def test_pr_webhook_matches_repo_not_just_branch(webhook_client, db):
+    """Branch names repeat across repos (same RAG name, different users)."""
+    rag_a = await _make_rag(db, (await make_user(db, login="a")).user_id)
+    rag_b = await _make_rag(db, (await make_user(db, login="b")).user_id)
+    rag_b.target = {**rag_b.target, "repo": "someone/else"}
+    pr_a = await _make_pr(db, rag_a.rag_id)
+    pr_b = await _make_pr(db, rag_b.rag_id)
+    await db.commit()
+    payload = {
+        "action": "closed",
+        "repository": {"full_name": "Someone/Else"},
+        "pull_request": {"merged": True, "head": {"ref": pr_b.branch}},
+    }
+    res = await _post_webhook(webhook_client, payload, event="pull_request")
+    assert res.status_code == 204
+    await db.refresh(pr_a)
+    await db.refresh(pr_b)
+    assert (pr_a.status, pr_b.status) == ("open", "merged")

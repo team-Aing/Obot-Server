@@ -14,7 +14,11 @@ FAQ = b'[{"q": "refund?", "a": "7 days"}]'
 
 
 async def _merge(client, branch):
-    payload = {"action": "closed", "pull_request": {"merged": True, "head": {"ref": branch}}}
+    payload = {
+        "action": "closed",
+        "repository": {"full_name": "acme/shop-api"},
+        "pull_request": {"merged": True, "head": {"ref": branch}},
+    }
     res = await client.post(
         "/github/webhook",
         content=json.dumps(payload),

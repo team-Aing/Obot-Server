@@ -1,13 +1,13 @@
 """Client for OBot's internal embedding server (spec F-15, §3): OpenAI-compatible
 `POST {OBOT_EMBED_SERVER_URL}/embeddings`. Used only by `obot`-mode PR jobs."""
 
-import asyncio
 import logging
 
 import httpx
 import numpy as np
 
 from app.config import get_settings
+from app.pipeline import retry
 from app.pipeline.limits import EMBEDS
 
 log = logging.getLogger(__name__)
@@ -15,16 +15,10 @@ log = logging.getLogger(__name__)
 EMBED_MODEL = "obot-embed-v1"
 EMBED_DIM = 1024  # Qwen3-Embedding-4B is 2560 natively; MRL lets us keep the first 1024 (§3)
 BATCH = 64
-RETRIES = 2
-_RETRY_STATUS = {408, 429, 500, 502, 503, 504}
 
 
 class EmbedError(Exception):
     """The embedding server failed. The message is safe to show users."""
-
-
-async def _sleep(seconds: float) -> None:  # patched in tests
-    await asyncio.sleep(seconds)
 
 
 def _headers() -> dict[str, str]:
@@ -34,27 +28,16 @@ def _headers() -> dict[str, str]:
 
 async def _post(client: httpx.AsyncClient, batch: list[str]) -> dict:
     url = f"{get_settings().obot_embed_server_url}/embeddings"
-    for attempt in range(RETRIES + 1):
-        try:
-            async with EMBEDS:
-                r = await client.post(
-                    url,
-                    json={"model": EMBED_MODEL, "input": batch},
-                    headers=_headers(),
-                    timeout=120,
-                )
-        except httpx.HTTPError as e:
-            status = type(e).__name__
-        else:
-            if r.status_code == 200:
-                return r.json()
-            status = r.status_code
-            if status not in _RETRY_STATUS:
-                break
-        log.warning("embedding attempt %d failed: %s", attempt + 1, status)
-        if attempt < RETRIES:
-            await _sleep(2**attempt)
-    raise EmbedError("임베딩 서버 호출에 실패했어요. 잠시 뒤 다시 시도해 주세요")
+    body = {"model": EMBED_MODEL, "input": batch}
+
+    async def request() -> httpx.Response:
+        async with EMBEDS:
+            return await client.post(url, json=body, headers=_headers(), timeout=120)
+
+    r = await retry.send(request, label="embedding")
+    if r is None:
+        raise EmbedError("임베딩 서버 호출에 실패했어요. 잠시 뒤 다시 시도해 주세요")
+    return r.json()
 
 
 def _rows(body: dict, n: int) -> np.ndarray:

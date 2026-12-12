@@ -5,7 +5,6 @@ filename, never the full file. Its tool input is parsed into `DocSlots` and chec
 `validate_slots`; after two failed retries the deterministic `default_slots` are used.
 """
 
-import asyncio
 import json
 import logging
 
@@ -14,6 +13,7 @@ from pydantic import ValidationError
 
 from app.config import get_settings
 from app.documents.schema import DocSchema
+from app.pipeline import retry
 from app.templating import DocSlots, default_slots, validate_slots
 
 log = logging.getLogger(__name__)
@@ -24,9 +24,7 @@ TOOL = "fill_slots"
 MAX_SAMPLES = 20
 MAX_VALUE_CHARS = 300
 VALIDATION_RETRIES = 2
-API_RETRIES = 2
 MAX_TOKENS = 4096
-_RETRY_STATUS = {408, 429, 500, 502, 503, 504, 529}
 
 SYSTEM = (
     "You configure a retrieval chatbot for one tabular document. Call the fill_slots tool once. "
@@ -38,10 +36,6 @@ SYSTEM = (
 
 class LlmError(Exception):
     """Claude could not be reached or kept failing. The message is safe to show users."""
-
-
-async def _sleep(seconds: float) -> None:  # patched in tests
-    await asyncio.sleep(seconds)
 
 
 def _tool_schema() -> dict:
@@ -63,9 +57,14 @@ def sample_records(records: list[dict]) -> list[dict]:
     return [{k: _cut(v) for k, v in r.items()} for r in picked]
 
 
+def _data(value) -> str:
+    """JSON with `<` escaped, so user data can never close a <samples>-style delimiter."""
+    return json.dumps(value, ensure_ascii=False).replace("<", "\\u003c")
+
+
 def _user_message(doc_name: str, filename: str, schema: DocSchema, records: list[dict]) -> str:
-    samples = "\n".join(json.dumps(r, ensure_ascii=False) for r in sample_records(records))
-    doc = json.dumps({"name": doc_name, "filename": filename}, ensure_ascii=False)
+    samples = "\n".join(_data(r) for r in sample_records(records))
+    doc = _data({"name": doc_name, "filename": filename})
     return (
         f"<document>{doc}</document>\n"
         f"<schema>{schema.model_dump_json()}</schema>\n"
@@ -85,21 +84,14 @@ async def _call(client: httpx.AsyncClient, messages: list[dict]) -> dict:
         "tool_choice": {"type": "tool", "name": TOOL},
     }
     headers = {"x-api-key": cfg.anthropic_api_key, "anthropic-version": API_VERSION}
-    for attempt in range(API_RETRIES + 1):
-        try:
-            r = await client.post(API_URL, json=body, headers=headers, timeout=120)
-        except httpx.HTTPError as e:
-            status = type(e).__name__
-        else:
-            if r.status_code == 200:
-                return r.json()
-            status = r.status_code
-            if status not in _RETRY_STATUS:
-                break
-        log.warning("claude fill attempt %d failed: %s", attempt + 1, status)
-        if attempt < API_RETRIES:
-            await _sleep(2**attempt)
-    raise LlmError("Claude 호출에 실패했어요. 잠시 뒤 다시 시도해 주세요")
+    r = await retry.send(
+        lambda: client.post(API_URL, json=body, headers=headers, timeout=120),
+        label="claude fill",
+        retry_on=retry.TRANSIENT | {529},  # 529: Anthropic overloaded
+    )
+    if r is None:
+        raise LlmError("Claude 호출에 실패했어요. 잠시 뒤 다시 시도해 주세요")
+    return r.json()
 
 
 def _tool_input(response: dict) -> dict:
