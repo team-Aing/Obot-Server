@@ -1,5 +1,6 @@
 """FastAPI app factory."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -10,11 +11,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import keys
 from app.config import require_database_url
-from app.db import get_session
+from app.db import get_session, get_sessionmaker
+from app.documents import service as documents_service
 from app.errors import ErrorRes, error_response, install_error_handlers
 from app.routers import admin, rags
 from app.routers.auth import router as auth_router
 from app.routers.bots import router as bots_router
+from app.routers.documents import router as documents_router
 from app.routers.github import router as github_router
 from app.routers.pull_requests import router as pull_requests_router
 from app.routers.users import router as users_router
@@ -26,7 +29,10 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # fail at startup, not on the first request, when required secrets are missing or malformed
     require_database_url()
     keys.check_master_key()
+    # documents a restart left half-parsed finish in the background (design: startup sweep)
+    resume = asyncio.create_task(documents_service.resume_processing(get_sessionmaker()))
     yield
+    resume.cancel()
 
 
 def create_app() -> FastAPI:
@@ -37,6 +43,7 @@ def create_app() -> FastAPI:
     app.include_router(github_router)
     app.include_router(admin.router)
     app.include_router(rags.router)
+    app.include_router(documents_router)
     app.include_router(bots_router)
     app.include_router(pull_requests_router)
     app.include_router(webhook_router)

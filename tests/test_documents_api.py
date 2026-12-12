@@ -1,0 +1,174 @@
+import json
+
+import pytest
+from sqlalchemy import select, update
+
+from app.config import get_settings
+from app.documents import service
+from app.models import Document, PullRequest, Rag, new_id
+from tests.conftest import make_user, sign_in
+
+CSV = b"sku,price\nP1,100\nP2,200\n"
+
+
+@pytest.fixture(autouse=True)
+def storage_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("STORAGE_DIR", str(tmp_path))
+    get_settings.cache_clear()
+    yield tmp_path
+    get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def factory(app, sessionmaker):
+    app.dependency_overrides[service.get_db_factory] = lambda: sessionmaker
+    return sessionmaker
+
+
+@pytest.fixture
+async def rag(db, user_client):
+    r = Rag(rag_id=new_id("rag_"), user_id=user_client.user.user_id, embedding_mode="obot")
+    db.add(r)
+    await db.commit()
+    return r
+
+
+def _post(client, rag_id, files, names=None):
+    data = {"names": names} if names else None
+    return client.post(f"/rags/{rag_id}/documents", files=[("files", f) for f in files], data=data)
+
+
+async def _doc(db, doc_id) -> Document:
+    db.expire_all()
+    return await db.get(Document, doc_id)
+
+
+async def test_upload_small_ok(user_client, rag):
+    res = await _post(user_client.client, rag.rag_id, [("products.csv", CSV)], ["상품 목록"])
+    assert res.status_code == 200, res.text
+    (d,) = res.json()["documents"]
+    assert d | {"doc_id": None} == {
+        "doc_id": None,
+        "name": "상품 목록",
+        "slug": "products",
+        "filename": "products.csv",
+        "format": "csv",
+        "records": 2,
+        "fields": 2,
+        "status": "ok",
+    }
+
+
+async def test_upload_mixed_partial_200(user_client, rag):
+    res = await _post(user_client.client, rag.rag_id, [("a.csv", CSV), ("notes.txt", b"hi")])
+    ok, bad = res.json()["documents"]
+    assert res.status_code == 200 and ok["status"] == "ok"
+    assert bad == {
+        "doc_id": None,
+        "filename": "notes.txt",
+        "status": "error",
+        "error": {"code": "INVALID_FILE", "message": service.INVALID_TYPE},
+    }
+
+
+async def test_upload_duplicate_and_korean_slugs(user_client, rag):
+    files = [("products.csv", CSV), ("products.csv", CSV), ("상품목록.csv", CSV), ("!!.csv", CSV)]
+    res = await _post(user_client.client, rag.rag_id, files)
+    assert [d["slug"] for d in res.json()["documents"]] == [
+        "products",
+        "products-2",
+        "sangpummongnok",
+        "doc-4",
+    ]
+
+
+async def test_upload_too_large_is_per_file(user_client, rag, monkeypatch):
+    monkeypatch.setattr(service, "max_bytes", lambda: 10)
+    res = await _post(user_client.client, rag.rag_id, [("a.csv", CSV)])
+    assert res.status_code == 200
+    assert res.json()["documents"][0]["error"]["code"] == "FILE_TOO_LARGE"
+
+
+async def test_upload_large_runs_in_background(db, user_client, rag, monkeypatch):
+    monkeypatch.setattr(service, "INLINE_MAX_BYTES", 5)
+    lines = "".join(json.dumps({"i": i}) + "\n" for i in range(200)).encode()
+    res = await _post(user_client.client, rag.rag_id, [("big.jsonl", lines)])
+    d = res.json()["documents"][0]
+    assert d["status"] == "processing" and d["progress"] == 0
+    doc = await _doc(db, d["doc_id"])  # the test client runs background tasks before returning
+    assert (doc.status, doc.records, doc.progress, doc.fields) == ("ok", 200, 100, ["i"])
+
+
+async def test_upload_parse_error_sets_error(user_client, rag):
+    res = await _post(user_client.client, rag.rag_id, [("a.jsonl", b'{"a":1}\n{bad\n')])
+    d = res.json()["documents"][0]
+    assert d["doc_id"] and d["status"] == "error"
+    assert d["error"] == {"code": "INVALID_FILE", "message": "2번째 줄이 올바른 JSON이 아니에요"}
+
+
+async def test_upload_other_users_rag_404(db, client, rag):
+    await sign_in(db, client, await make_user(db, login="bob"))
+    res = await _post(client, rag.rag_id, [("a.csv", CSV)])
+    assert res.status_code == 404
+
+
+async def test_upload_needs_csrf(user_client, rag):
+    del user_client.client.headers["X-OBot-CSRF"]
+    assert (await _post(user_client.client, rag.rag_id, [("a.csv", CSV)])).status_code == 403
+
+
+async def _add_pr(db, rag, status, doc_ids=()):
+    pr = PullRequest(
+        pr_id=new_id("pr_"),
+        rag_id=rag.rag_id,
+        type="create",
+        status=status,
+        branch="obot/x",
+        doc_ids=list(doc_ids),
+    )
+    db.add(pr)
+    await db.commit()
+    return pr
+
+
+async def test_upload_while_pr_creating_409(db, user_client, rag):
+    await _add_pr(db, rag, "creating")
+    res = await _post(user_client.client, rag.rag_id, [("a.csv", CSV)])
+    assert res.status_code == 409 and res.json()["error"]["code"] == "CONFLICT"
+
+
+async def test_upload_after_merge_marks_changes_pending(db, user_client, rag):
+    await _add_pr(db, rag, "merged")
+    await db.execute(update(Rag).where(Rag.rag_id == rag.rag_id).values(status="merged"))
+    await db.commit()
+    d = (await _post(user_client.client, rag.rag_id, [("a.csv", CSV)])).json()["documents"][0]
+    rid = rag.rag_id
+    db.expire_all()
+    assert (await db.get(Rag, rid)).status == "changes_pending"
+    assert (await _doc(db, d["doc_id"])).changed is True
+
+
+async def test_upload_before_any_pr_not_changed(db, user_client, rag):
+    d = (await _post(user_client.client, rag.rag_id, [("a.csv", CSV)])).json()["documents"][0]
+    assert (await _doc(db, d["doc_id"])).changed is False
+
+
+async def test_resume_processing_finishes_stuck_doc(db, rag, factory, storage_dir):
+    doc = Document(
+        doc_id=new_id("doc_"),
+        rag_id=rag.rag_id,
+        name="a",
+        slug="a",
+        filename="a.csv",
+        format="csv",
+        status="processing",
+    )
+    db.add(doc)
+    await db.commit()
+    path = service.source_path(doc)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(CSV)
+    await service.resume_processing(factory)
+    assert (await _doc(db, doc.doc_id)).status == "ok"
+    rows = (await db.execute(select(Document).where(Document.status == "processing"))).all()
+    assert rows == []

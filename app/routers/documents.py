@@ -1,0 +1,33 @@
+"""Document endpoints (spec F-05, F-09; §7.3 #10, #19, #21)."""
+
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, UploadFile
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.auth import current_user, get_owned_rag, require_csrf
+from app.db import get_session
+from app.documents import service
+from app.errors import ErrorRes
+from app.models import User
+
+router = APIRouter(
+    tags=["documents"],
+    dependencies=[Depends(require_csrf)],
+    responses={401: {"model": ErrorRes}, 404: {"model": ErrorRes}, 409: {"model": ErrorRes}},
+)
+
+
+@router.post("/rags/{rag_id}/documents", summary="Upload documents (one file = one document)")
+async def upload_documents(
+    rag_id: str,
+    background: BackgroundTasks,
+    files: list[UploadFile] = File(...),
+    names: list[str] | None = Form(None),
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_session),
+    factory: service.Factory = Depends(service.get_db_factory),
+) -> dict:
+    rag = await get_owned_rag(db, rag_id, user)
+    results, later = await service.add_documents(db, factory, rag, files, names)
+    for doc_id in later:
+        background.add_task(service.parse_document, factory, doc_id)
+    return {"documents": results}
