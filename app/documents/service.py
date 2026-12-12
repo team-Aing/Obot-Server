@@ -187,7 +187,16 @@ async def _add_one(
     fmt = detect_format(filename)
     if fmt is None:
         return None, error_result(filename, "INVALID_FILE", INVALID_TYPE), 0
-    doc = Document(doc_id=new_id("doc_"), rag_id=rag.rag_id, filename=filename, format=fmt)
+    doc = Document(
+        doc_id=new_id("doc_"),
+        rag_id=rag.rag_id,
+        filename=filename,
+        format=fmt,
+        status="processing",
+        progress=0,
+        records=0,
+        fields=[],
+    )
     try:
         digest, size = await storage.save_upload(upload, source_path(doc), max_bytes())
     except storage.FileTooLarge:
@@ -195,13 +204,7 @@ async def _add_one(
         return None, error_result(filename, "FILE_TOO_LARGE", too_large_message()), 0
     doc.slug = _new_slug(filename, taken)
     doc.name = (name or filename)[:255]
-    doc.content_hash, doc.status, doc.progress, doc.records, doc.fields = (
-        digest,
-        "processing",
-        0,
-        0,
-        [],
-    )
+    doc.content_hash = digest
     taken.add(doc.slug)
     db.add(doc)
     await mark_doc_written(db, rag, doc)
