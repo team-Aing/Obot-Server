@@ -16,7 +16,7 @@ from app.documents import storage
 from app.documents.parser import ParseError, detect_format, parse_file
 from app.documents.schema import analyze
 from app.errors import ApiError
-from app.models import Document, PullRequest, Rag, new_id
+from app.models import Bot, Document, PullRequest, Rag, new_id
 from app.slugs import next_free, slugify
 
 log = logging.getLogger(__name__)
@@ -235,3 +235,84 @@ async def add_documents(
         else:
             later.append(doc.doc_id)
     return [err if doc is None else doc_result(doc) for doc, err, _size in added], later
+
+
+# --- replace / delete ------------------------------------------------------------------------
+
+
+async def get_rag_doc(db: AsyncSession, rag: Rag, doc_id: str) -> Document:
+    doc = await db.get(Document, doc_id)
+    if doc is None or doc.rag_id != rag.rag_id:
+        raise ApiError(404, "NOT_FOUND", "문서를 찾을 수 없어요")
+    return doc
+
+
+async def _store_replacement(doc: Document, upload: UploadFile, fmt: str) -> tuple[str, int]:
+    """Write next to the old file first, so an oversized upload leaves the document intact."""
+    directory = storage.doc_dir(doc.rag_id, doc.doc_id)
+    incoming = directory / "incoming"
+    try:
+        digest, size = await storage.save_upload(upload, incoming, max_bytes())
+    except storage.FileTooLarge:
+        raise ApiError(413, "FILE_TOO_LARGE", too_large_message()) from None
+    for old in directory.glob("source.*"):
+        old.unlink()
+    incoming.rename(directory / f"source.{fmt}")
+    return digest, size
+
+
+async def replace_document(
+    db: AsyncSession, factory: Factory, rag: Rag, doc_id: str, upload: UploadFile
+) -> tuple[dict, bool]:
+    """Returns the response body and whether parsing still has to run in the background."""
+    await keys.lock_rag(db, rag)
+    await ensure_no_pr_creating(db, rag)
+    doc = await get_rag_doc(db, rag, doc_id)
+    if doc.status == "processing":
+        raise ApiError(409, "CONFLICT", "아직 처리 중인 문서예요")
+    fmt = detect_format(upload.filename or "")
+    if fmt is None:
+        raise ApiError(422, "INVALID_FILE", INVALID_TYPE)
+    digest, size = await _store_replacement(doc, upload, fmt)
+    doc.filename, doc.format, doc.content_hash = upload.filename, fmt, digest
+    doc.status, doc.progress, doc.error = "processing", 0, None
+    await mark_doc_written(db, rag, doc)
+    await db.commit()
+    if size > INLINE_MAX_BYTES:
+        return {"doc_id": doc.doc_id, "status": "processing", "progress": 0}, True
+    await parse_document(factory, doc.doc_id)
+    await db.refresh(doc)
+    body = {"doc_id": doc.doc_id, "status": doc.status}
+    return body | ({"records": doc.records} if doc.status == "ok" else {"error": doc.error}), False
+
+
+async def _detach_from_bots(db: AsyncSession, rag: Rag, doc_id: str) -> None:
+    """Bots lose the document (merged → modified); 409 if one would be left with none (F-09)."""
+    bots = (await db.execute(select(Bot).where(Bot.rag_id == rag.rag_id))).scalars().all()
+    holders = [b for b in bots if doc_id in (b.doc_ids or [])]
+    orphans = [b for b in holders if len(b.doc_ids) == 1]
+    if orphans:
+        raise ApiError(
+            409,
+            "CONFLICT",
+            "이 문서만 쓰는 봇이 있어요. 봇을 먼저 수정하거나 삭제해 주세요",
+            bots=[{"bot_id": b.bot_id, "name": b.name} for b in orphans],
+        )
+    for bot in holders:
+        bot.doc_ids = [d for d in bot.doc_ids if d != doc_id]
+        if bot.status == "merged":
+            bot.status = "modified"
+
+
+async def delete_document(db: AsyncSession, rag: Rag, doc_id: str) -> None:
+    await keys.lock_rag(db, rag)
+    await ensure_no_pr_creating(db, rag)
+    doc = await get_rag_doc(db, rag, doc_id)
+    await _detach_from_bots(db, rag, doc_id)
+    if await is_shipped(db, rag):
+        rag.deleted_slugs = [*(rag.deleted_slugs or []), doc.slug]
+        if rag.status == "merged":
+            rag.status = "changes_pending"
+    await db.delete(doc)
+    await db.commit()
+    storage.remove_doc(rag.rag_id, doc_id)

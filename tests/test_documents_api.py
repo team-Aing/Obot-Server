@@ -5,7 +5,7 @@ from sqlalchemy import select, update
 
 from app.config import get_settings
 from app.documents import service
-from app.models import Document, PullRequest, Rag, new_id
+from app.models import Bot, Document, PullRequest, Rag, new_id
 from tests.conftest import make_user, sign_in
 
 CSV = b"sku,price\nP1,100\nP2,200\n"
@@ -172,3 +172,100 @@ async def test_resume_processing_finishes_stuck_doc(db, rag, factory, storage_di
     assert (await _doc(db, doc.doc_id)).status == "ok"
     rows = (await db.execute(select(Document).where(Document.status == "processing"))).all()
     assert rows == []
+
+
+async def _upload_one(user_client, rag, name="products.csv", data=CSV) -> str:
+    res = await _post(user_client.client, rag.rag_id, [(name, data)])
+    return res.json()["documents"][0]["doc_id"]
+
+
+def _put(client, rag_id, doc_id, name, data):
+    return client.put(f"/rags/{rag_id}/documents/{doc_id}", files={"file": (name, data)})
+
+
+async def test_replace_keeps_slug_and_marks_changed(db, user_client, rag, storage_dir):
+    doc_id = await _upload_one(user_client, rag)
+    await _add_pr(db, rag, "open", [doc_id])
+    res = await _put(user_client.client, rag.rag_id, doc_id, "new.json", b'[{"a": 1}]')
+    assert res.status_code == 200 and res.json() == {"doc_id": doc_id, "status": "ok", "records": 1}
+    doc = await _doc(db, doc_id)
+    assert (doc.slug, doc.format, doc.changed, doc.fields) == ("products", "json", True, ["a"])
+    pr = (await db.execute(select(PullRequest))).scalar_one()
+    assert pr.doc_ids == []  # the open PR no longer carries this version
+    assert [p.name for p in service.source_path(doc).parent.glob("source.*")] == ["source.json"]
+
+
+async def test_replace_too_large_413_keeps_old(db, user_client, rag, monkeypatch):
+    doc_id = await _upload_one(user_client, rag)
+    monkeypatch.setattr(service, "max_bytes", lambda: 10)
+    res = await _put(user_client.client, rag.rag_id, doc_id, "a.csv", CSV)
+    assert res.status_code == 413 and res.json()["error"]["code"] == "FILE_TOO_LARGE"
+    doc = await _doc(db, doc_id)
+    assert doc.records == 2 and service.source_path(doc).read_bytes() == CSV
+
+
+async def test_replace_wrong_type_422(user_client, rag):
+    doc_id = await _upload_one(user_client, rag)
+    res = await _put(user_client.client, rag.rag_id, doc_id, "a.txt", b"x")
+    assert res.status_code == 422 and res.json()["error"]["code"] == "INVALID_FILE"
+
+
+async def test_replace_unknown_doc_404(user_client, rag):
+    res = await _put(user_client.client, rag.rag_id, "doc_nope", "a.csv", CSV)
+    assert res.status_code == 404
+
+
+async def test_delete_204_removes_files(db, user_client, rag):
+    rid, doc_id = rag.rag_id, await _upload_one(user_client, rag)
+    path = service.source_path(await _doc(db, doc_id))
+    res = await user_client.client.delete(f"/rags/{rid}/documents/{doc_id}")
+    assert res.status_code == 204
+    assert await _doc(db, doc_id) is None and not path.parent.exists()
+
+
+async def _add_bot(db, rag, doc_ids, status="merged"):
+    bot = Bot(
+        bot_id=new_id("bot_"),
+        user_id=rag.user_id,
+        rag_id=rag.rag_id,
+        name="b",
+        slug=new_id("b-").replace("_", ""),
+        doc_ids=doc_ids,
+        status=status,
+    )
+    db.add(bot)
+    await db.commit()
+    return bot.bot_id
+
+
+async def test_delete_bot_loses_doc_becomes_modified(db, user_client, rag):
+    a, b = (
+        await _upload_one(user_client, rag, "a.csv"),
+        await _upload_one(user_client, rag, "b.csv"),
+    )
+    bot_id = await _add_bot(db, rag, [a, b])
+    assert (await user_client.client.delete(f"/rags/{rag.rag_id}/documents/{a}")).status_code == 204
+    db.expire_all()
+    bot = await db.get(Bot, bot_id)
+    assert (bot.doc_ids, bot.status) == ([b], "modified")
+
+
+async def test_delete_last_doc_of_bot_409_lists_bot(db, user_client, rag):
+    a = await _upload_one(user_client, rag)
+    bot_id = await _add_bot(db, rag, [a])
+    res = await user_client.client.delete(f"/rags/{rag.rag_id}/documents/{a}")
+    assert res.status_code == 409
+    assert res.json()["error"]["bots"] == [{"bot_id": bot_id, "name": "b"}]
+    assert await _doc(db, a) is not None
+
+
+async def test_delete_shipped_records_slug(db, user_client, rag):
+    a = await _upload_one(user_client, rag)
+    await _add_pr(db, rag, "merged", [a])
+    await db.execute(update(Rag).where(Rag.rag_id == rag.rag_id).values(status="merged"))
+    await db.commit()
+    rid = rag.rag_id
+    assert (await user_client.client.delete(f"/rags/{rid}/documents/{a}")).status_code == 204
+    db.expire_all()
+    r = await db.get(Rag, rid)
+    assert (r.deleted_slugs, r.status) == (["products"], "changes_pending")

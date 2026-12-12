@@ -1,6 +1,6 @@
 """Document endpoints (spec F-05, F-09; §7.3 #10, #19, #21)."""
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Response, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import current_user, get_owned_rag, require_csrf
@@ -31,3 +31,32 @@ async def upload_documents(
     for doc_id in later:
         background.add_task(service.parse_document, factory, doc_id)
     return {"documents": results}
+
+
+@router.put("/rags/{rag_id}/documents/{doc_id}", summary="Replace a document's file")
+async def replace_document(
+    rag_id: str,
+    doc_id: str,
+    background: BackgroundTasks,
+    file: UploadFile = File(...),
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_session),
+    factory: service.Factory = Depends(service.get_db_factory),
+) -> dict:
+    rag = await get_owned_rag(db, rag_id, user)
+    body, later = await service.replace_document(db, factory, rag, doc_id, file)
+    if later:
+        background.add_task(service.parse_document, factory, doc_id)
+    return body
+
+
+@router.delete("/rags/{rag_id}/documents/{doc_id}", status_code=204, summary="Delete a document")
+async def delete_document(
+    rag_id: str,
+    doc_id: str,
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_session),
+) -> Response:
+    rag = await get_owned_rag(db, rag_id, user)
+    await service.delete_document(db, rag, doc_id)
+    return Response(status_code=204)

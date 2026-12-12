@@ -102,6 +102,8 @@ class Rag(Base):
     target: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     # one RAG per repo (F-06): GitHub repo id of the saved target; unique, so the DB settles races
     target_repo_id: Mapped[int | None] = mapped_column(BigInteger)
+    # slugs of shipped documents deleted since the last merge; the change PR removes their folders
+    deleted_slugs: Mapped[list[str] | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(ts(), default=utcnow, index=True)
     updated_at: Mapped[datetime] = mapped_column(ts(), default=utcnow, onupdate=utcnow)
 

@@ -76,6 +76,7 @@ async def _on_pull_request(payload: dict, db_factory: async_sessionmaker[AsyncSe
 
         if merged:
             pr.status = "merged"
+            rag.deleted_slugs = []  # the merged PR removed those folders (Task 1 document delete)
 
             for doc_id in pr.doc_ids or []:
                 doc = await db.get(Document, doc_id)
