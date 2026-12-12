@@ -701,7 +701,7 @@ Runs as a background job for every PR (`create` / `update`; `bot` skips steps 1�
    - Parse each document into records:
      - JSON: a top-level array of objects, or an object containing one array of objects. Anything else → `INVALID_FILE`.
      - JSONL: one JSON object per line. Blank lines are ignored; any invalid line → `INVALID_FILE` with its line number.
-     - CSV: header row required; UTF-8, BOM tolerated.
+     - CSV: header row required; UTF-8 (BOM tolerated), then cp949 (Excel default in Korea).
      - Nested objects are flattened to dot keys (`price.amount`); arrays are kept as JSON strings. These flattened keys are the field names used by slots and by the SQLite table.
    - Compute `records` and `fields` (the union of keys/columns).
    - Run the Claude fill (§8.3) for `config.json`, `chunking.json`, `prompt.md`, and `routing.json`.
