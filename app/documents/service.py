@@ -1,6 +1,7 @@
 """Document use cases: add, parse, resume (spec F-05, F-09, §5.3). The router stays thin."""
 
 import asyncio
+import contextlib
 import logging
 from datetime import datetime
 from pathlib import Path
@@ -27,6 +28,9 @@ MAX_FILES_PER_UPLOAD = 20  # bounds one request's body: 20 × MAX_UPLOAD_MB
 FORM_OVERHEAD = 1_048_576  # multipart boundaries and the `names` fields
 PROGRESS_STEP = 5
 INVALID_TYPE = "JSON·JSONL·CSV만 올릴 수 있어요"
+# A 50 MB file holds all its records in memory while parsing (several hundred MB): bound the
+# background parses so a burst of large uploads cannot run the server (and the LLM) out of RAM.
+LARGE_PARSES = asyncio.Semaphore(2)
 
 Factory = async_sessionmaker[AsyncSession]
 
@@ -130,9 +134,11 @@ async def parse_document(factory: Factory, doc_id: str) -> None:
             return
         path, fmt = source_path(doc), doc.format
     try:
-        count, fields = await asyncio.to_thread(
-            _parse_and_store, path, fmt, _progress_reporter(factory, doc_id)
-        )
+        large = path.stat().st_size > INLINE_MAX_BYTES
+        async with LARGE_PARSES if large else contextlib.nullcontext():
+            count, fields = await asyncio.to_thread(
+                _parse_and_store, path, fmt, _progress_reporter(factory, doc_id)
+            )
         values: dict[str, Any] = {"status": "ok", "progress": 100, "records": count}
         values |= {"fields": fields, "error": None}
     except ParseError as e:

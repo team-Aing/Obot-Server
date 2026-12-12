@@ -1,4 +1,7 @@
+import asyncio
 import json
+import threading
+import time
 from datetime import timedelta
 
 import pytest
@@ -377,3 +380,40 @@ async def test_replace_failure_after_staging_removes_incoming(user_client, rag, 
     res = await _put(user_client.client, rag.rag_id, doc_id, "new.json", b'[{"a": 1}]')
     assert res.status_code == 409
     assert not list(service.storage.doc_dir(rag.rag_id, doc_id).glob("incoming*"))
+
+
+async def test_large_parses_run_at_most_two_at_a_time(db, rag, factory, storage_dir, monkeypatch):
+    running, peak = 0, 0
+    lock = threading.Lock()
+
+    def slow_parse(path, fmt, report):
+        nonlocal running, peak
+        with lock:
+            running += 1
+            peak = max(peak, running)
+        time.sleep(0.05)
+        with lock:
+            running -= 1
+        return 1, ["name"]
+
+    monkeypatch.setattr(service, "_parse_and_store", slow_parse)
+    ids = []
+    for i in range(4):
+        doc = Document(
+            doc_id=new_id("doc_"),
+            rag_id=rag.rag_id,
+            name=f"d{i}",
+            slug=f"d{i}",
+            filename=f"d{i}.csv",
+            format="csv",
+            status="processing",
+        )
+        db.add(doc)
+        await db.commit()
+        path = service.source_path(doc)
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"x" * (service.INLINE_MAX_BYTES + 1))
+        ids.append(doc.doc_id)
+    await asyncio.gather(*(service.parse_document(factory, d) for d in ids))
+    assert peak == 2
+    assert [(await _doc(db, d)).status for d in ids] == ["ok"] * 4
