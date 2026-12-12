@@ -49,6 +49,29 @@ class GitHubAppClient:
             raise ApiError(502, "GITHUB_ERROR", "GitHub 설치 토큰을 가져오지 못했어요")
         return r.json()["token"]
 
+    async def get_repo_installation_token(self, full_name: str) -> str:
+        """App-only token for one repo (PR job, Task 1): found through the repo's installation and
+        scoped to that repo with only the permissions the job needs."""
+        owner, repo = full_name.split("/", 1)
+        headers = _bearer(self._make_jwt())
+        async with httpx.AsyncClient() as client:
+            r = await client.get(
+                f"{_GH_API}/repos/{_encode(owner)}/{_encode(repo)}/installation", headers=headers
+            )
+            if r.status_code != 200:
+                raise ApiError(502, "GITHUB_ERROR", "GitHub App이 이 레포에 설치되어 있지 않아요")
+            r = await client.post(
+                f"{_GH_API}/app/installations/{r.json()['id']}/access_tokens",
+                headers=headers,
+                json={
+                    "repositories": [repo],
+                    "permissions": {"contents": "write", "pull_requests": "write"},
+                },
+            )
+        if r.status_code != 201:
+            raise ApiError(502, "GITHUB_ERROR", "GitHub 설치 토큰을 가져오지 못했어요")
+        return r.json()["token"]
+
     async def get_user_installations(self, user_token: str) -> list[dict]:
         async with httpx.AsyncClient() as client:
             r = await client.get(
