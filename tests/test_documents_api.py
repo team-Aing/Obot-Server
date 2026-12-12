@@ -1,4 +1,7 @@
+import asyncio
 import json
+import threading
+import time
 from datetime import timedelta
 
 import pytest
@@ -88,6 +91,33 @@ async def test_upload_too_large_is_per_file(user_client, rag, monkeypatch):
     res = await _post(user_client.client, rag.rag_id, [("a.csv", CSV)])
     assert res.status_code == 200
     assert res.json()["documents"][0]["error"]["code"] == "FILE_TOO_LARGE"
+
+
+async def test_user_quota_counts_every_rag(db, user_client, rag, monkeypatch):
+    monkeypatch.setattr(service, "quota_bytes", lambda: len(CSV) * 2)
+    other = Rag(rag_id=new_id("rag_"), user_id=rag.user_id, embedding_mode="obot")
+    db.add(other)
+    await db.commit()
+    res = await _post(user_client.client, other.rag_id, [("a.csv", CSV)])
+    assert "error" not in res.json()["documents"][0]
+    res = await _post(user_client.client, rag.rag_id, [("b.csv", CSV), ("c.csv", CSV)])
+    first, second = res.json()["documents"]
+    assert "error" not in first
+    assert second["error"]["code"] == "FILE_TOO_LARGE" and "계정당" in second["error"]["message"]
+    docs = (await db.execute(select(Document))).scalars().all()
+    assert len(docs) == 2  # the rejected upload left no row
+    assert len(list(service.storage.doc_dir(rag.rag_id, "x").parent.iterdir())) == 1  # nor files
+
+
+async def test_replace_counts_new_size_not_old(db, user_client, rag, monkeypatch):
+    doc_id = await _upload_one(user_client, rag)
+    monkeypatch.setattr(service, "quota_bytes", lambda: len(CSV) + 5)
+    ok = await _put(user_client.client, rag.rag_id, doc_id, "a.csv", CSV + b"x,1\n")
+    assert ok.status_code == 200
+    big = await _put(user_client.client, rag.rag_id, doc_id, "a.csv", CSV * 2)
+    assert big.status_code == 413 and big.json()["error"]["code"] == "FILE_TOO_LARGE"
+    leftovers = list(service.storage.doc_dir(rag.rag_id, doc_id).glob("incoming-*"))
+    assert leftovers == []
 
 
 async def test_upload_large_runs_in_background(db, user_client, rag, monkeypatch):
@@ -377,3 +407,41 @@ async def test_replace_failure_after_staging_removes_incoming(user_client, rag, 
     res = await _put(user_client.client, rag.rag_id, doc_id, "new.json", b'[{"a": 1}]')
     assert res.status_code == 409
     assert not list(service.storage.doc_dir(rag.rag_id, doc_id).glob("incoming*"))
+
+
+async def test_large_parses_run_at_most_two_at_a_time(db, rag, factory, storage_dir, monkeypatch):
+    running, peak = 0, 0
+    lock = threading.Lock()
+
+    def slow_parse(path, fmt, report):
+        nonlocal running, peak
+        with lock:
+            running += 1
+            peak = max(peak, running)
+        time.sleep(0.05)
+        with lock:
+            running -= 1
+        return 1, ["name"]
+
+    monkeypatch.setattr(service, "_parse_and_store", slow_parse)
+    monkeypatch.setattr(service, "LARGE_PARSES", asyncio.Semaphore(2))  # this loop's own
+    ids = []
+    for i in range(4):
+        doc = Document(
+            doc_id=new_id("doc_"),
+            rag_id=rag.rag_id,
+            name=f"d{i}",
+            slug=f"d{i}",
+            filename=f"d{i}.csv",
+            format="csv",
+            status="processing",
+        )
+        db.add(doc)
+        await db.commit()
+        path = service.source_path(doc)
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"x" * (service.INLINE_MAX_BYTES + 1))
+        ids.append(doc.doc_id)
+    await asyncio.gather(*(service.parse_document(factory, d) for d in ids))
+    assert peak == 2
+    assert [(await _doc(db, d)).status for d in ids] == ["ok"] * 4

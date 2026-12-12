@@ -1,13 +1,14 @@
 """Document use cases: add, parse, resume (spec F-05, F-09, §5.3). The router stays thin."""
 
 import asyncio
+import contextlib
 import logging
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from fastapi import UploadFile
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app import keys
@@ -17,7 +18,7 @@ from app.documents import storage
 from app.documents.parser import ParseError, detect_format, parse_file
 from app.documents.schema import analyze
 from app.errors import ApiError
-from app.models import Bot, Document, PullRequest, Rag, new_id
+from app.models import Bot, Document, PullRequest, Rag, User, new_id
 from app.slugs import next_free, slugify
 
 log = logging.getLogger(__name__)
@@ -27,6 +28,9 @@ MAX_FILES_PER_UPLOAD = 20  # bounds one request's body: 20 × MAX_UPLOAD_MB
 FORM_OVERHEAD = 1_048_576  # multipart boundaries and the `names` fields
 PROGRESS_STEP = 5
 INVALID_TYPE = "JSON·JSONL·CSV만 올릴 수 있어요"
+# A 50 MB file holds all its records in memory while parsing (several hundred MB): bound the
+# background parses so a burst of large uploads cannot run the server (and the LLM) out of RAM.
+LARGE_PARSES = asyncio.Semaphore(2)
 
 Factory = async_sessionmaker[AsyncSession]
 
@@ -42,6 +46,25 @@ def too_large_message() -> str:
 
 def max_bytes() -> int:
     return get_settings().max_upload_mb * 1024 * 1024
+
+
+def quota_bytes() -> int:
+    return get_settings().max_user_upload_mb * 1024 * 1024
+
+
+def quota_message() -> str:
+    return f"문서 용량을 다 썼어요 (계정당 합계 최대 {get_settings().max_user_upload_mb}MB)"
+
+
+async def _quota_left(db: AsyncSession, rag: Rag, exclude: str | None = None) -> int:
+    """Bytes the RAG's owner may still store (all their RAGs' source files). Locks the user row
+    (after the RAG row; keep that order), so one user's concurrent uploads count one by one."""
+    await db.execute(select(User.user_id).where(User.user_id == rag.user_id).with_for_update())
+    used = select(func.coalesce(func.sum(Document.size_bytes), 0)).join(Rag)
+    used = used.where(Rag.user_id == rag.user_id)
+    if exclude is not None:
+        used = used.where(Document.doc_id != exclude)
+    return quota_bytes() - int(await db.scalar(used))
 
 
 def clean_filename(raw: str | None) -> str:
@@ -130,9 +153,11 @@ async def parse_document(factory: Factory, doc_id: str) -> None:
             return
         path, fmt = source_path(doc), doc.format
     try:
-        count, fields = await asyncio.to_thread(
-            _parse_and_store, path, fmt, _progress_reporter(factory, doc_id)
-        )
+        large = path.stat().st_size > INLINE_MAX_BYTES
+        async with LARGE_PARSES if large else contextlib.nullcontext():
+            count, fields = await asyncio.to_thread(
+                _parse_and_store, path, fmt, _progress_reporter(factory, doc_id)
+            )
         values: dict[str, Any] = {"status": "ok", "progress": 100, "records": count}
         values |= {"fields": fields, "error": None}
     except ParseError as e:
@@ -218,15 +243,32 @@ async def _stage(rag: Rag, upload: UploadFile, name: str | None) -> Staged:
     return doc, None, size
 
 
-async def _create_rows(db: AsyncSession, rag: Rag, docs: list[Document]) -> None:
+async def _create_rows(
+    db: AsyncSession, rag: Rag, docs: list[Document], sizes: list[int]
+) -> set[str]:
+    """Rows for the staged documents that fit the user's quota; returns the ids that did not."""
     shipped = await lock_for_write(db, rag)
+    left = await _quota_left(db, rag)
     taken = await _taken_slugs(db, rag)
-    for doc in docs:
+    over: set[str] = set()
+    for doc, size in zip(docs, sizes, strict=True):
+        if size > left:
+            over.add(doc.doc_id)
+            continue
+        left -= size
+        doc.size_bytes = size
         doc.slug = _new_slug(doc.filename, taken)
         taken.add(doc.slug)
         db.add(doc)
         await mark_doc_written(db, rag, doc, shipped)
     await db.commit()
+    return over
+
+
+def _reject_over_quota(rag: Rag, item: Staged) -> Staged:
+    doc = item[0]
+    storage.remove_doc(rag.rag_id, doc.doc_id)
+    return None, error_result(doc.filename, "FILE_TOO_LARGE", quota_message()), 0
 
 
 async def add_documents(
@@ -242,12 +284,14 @@ async def add_documents(
         for i, upload in enumerate(uploads):
             name = names[i] if names and i < len(names) and names[i].strip() else None
             staged.append(await _stage(rag, upload, name))
-        await _create_rows(db, rag, [doc for doc, _, _ in staged if doc is not None])
+        kept = [(doc, size) for doc, _, size in staged if doc is not None]
+        over = await _create_rows(db, rag, [d for d, _ in kept], [s for _, s in kept])
     except BaseException:
         for doc, _, _ in staged:
             if doc is not None:
                 storage.remove_doc(rag.rag_id, doc.doc_id)
         raise
+    staged = [_reject_over_quota(rag, s) if s[0] and s[0].doc_id in over else s for s in staged]
 
     later = []
     for doc, _err, size in staged:
@@ -304,7 +348,10 @@ async def replace_document(
     try:
         shipped = await lock_for_write(db, rag)
         doc = await get_processed_doc(db, rag, doc_id)
+        if size > await _quota_left(db, rag, exclude=doc_id):
+            raise ApiError(413, "FILE_TOO_LARGE", quota_message())
         doc.filename, doc.format, doc.content_hash = filename, fmt, digest
+        doc.size_bytes = size
         doc.status, doc.progress, doc.error = "processing", 0, None
         await mark_doc_written(db, rag, doc, shipped)
         await db.commit()

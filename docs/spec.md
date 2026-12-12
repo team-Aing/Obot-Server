@@ -226,7 +226,7 @@ Static content served by the web client. Server: no work beyond auth endpoints.
   - Large files parse asynchronously: `status: processing` + `progress`; client polls `GET /rags/{id}`.
   - On success report `records` and `fields`.
 - Wizard cannot proceed while any document is `processing` or `error` (enforced at PR creation: 400).
-- File size limit: **50 MB per file** (configurable via server env `MAX_UPLOAD_MB`, may be raised later). No separate record-count limit for now. Exceeding → `FILE_TOO_LARGE`, checked before the whole file is read: a per-file error inside the 200 for `POST …/documents`, `413` for the single-file `PUT` (decided 2026-12-12).
+- File size limit: **50 MB per file** (configurable via server env `MAX_UPLOAD_MB`, may be raised later). All of one user's documents together (source files, every RAG) may hold at most **100 MB** (server env `MAX_USER_UPLOAD_MB`, decided 2026-12-12); a file that would pass it gets the same `FILE_TOO_LARGE` with a quota message (checked after the upload is copied, under the RAG lock). No separate record-count limit for now. Exceeding → `FILE_TOO_LARGE`, checked before the whole file is read: a per-file error inside the 200 for `POST …/documents`, `413` for the single-file `PUT` (decided 2026-12-12).
 - Claude fills each document's template slots (field mapping, chunking, prompt) according to the document's type and shape (see §8).
 
 ### F-06 RAG wizard ③ — repo & branch ✅
@@ -839,7 +839,7 @@ The generated code picks the answer LLM by which key is set.
 |---|---|
 | Stack | Python + FastAPI + MySQL |
 | Generation model | OBot templates + Claude fills slots (§8) |
-| Upload limit | 50 MB per file, no record-count limit for now |
+| Upload limit | 50 MB per file, 100 MB per user in total (decided 2026-12-12), no record-count limit for now |
 | OBot key storage | Reversible encryption (re-copy allowed) |
 | Embed key unit | One key per RAG (`obk_live_...`). The settings screen's per-account token is dropped. |
 | DataGSM login | In MVP. Second sign-in method; GitHub link required only for repo/PR steps; login-while-signed-in links identities; no auto-merge (§4.2) |
