@@ -112,7 +112,7 @@ async def test_bot_pr_changes_only_bot_file(db, sessionmaker, user_client):
     assert list(fs.files) == ["obot_rag/bots/shop.md"]
 
 
-async def test_llm_error_fails_pr_and_rag(db, sessionmaker, user_client):
+async def test_llm_error_fails_pr_and_never_merged_rag_back_to_draft(db, sessionmaker, user_client):
     rag = await make_rag(db, user_client.user)
     rag_id = rag.rag_id
     await add_doc(db, rag, "products")
@@ -120,7 +120,30 @@ async def test_llm_error_fails_pr_and_rag(db, sessionmaker, user_client):
     pr = await _run(sessionmaker, db, await _creating(db, rag), fake)
     assert pr.status == "failed"
     assert pr.error == {"code": "LLM_ERROR", "message": "Claude 호출에 실패했어요"}
+    assert (await db.get(Rag, rag_id)).status == "draft"  # can retry, retarget, or delete
+
+
+async def test_failed_update_of_merged_rag_is_failed(db, sessionmaker, user_client):
+    rag = await make_rag(db, user_client.user, status="changes_pending")
+    rag_id = rag.rag_id
+    await add_doc(db, rag, "faq")
+    merged = await _creating(db, rag, number=1)
+    merged.status = "merged"
+    await db.commit()
+    fake = FakeDeps(fill_error=LlmError("Claude 호출에 실패했어요"))
+    pr = await _run(sessionmaker, db, await _creating(db, rag, "update"), fake)
+    assert pr.status == "failed"
     assert (await db.get(Rag, rag_id)).status == "failed"
+
+
+async def test_failed_first_pr_rag_can_be_deleted(db, sessionmaker, user_client):
+    rag = await make_rag(db, user_client.user)
+    rag_id = rag.rag_id
+    await add_doc(db, rag, "products")
+    fake = FakeDeps(fill_error=LlmError("x"))
+    await _run(sessionmaker, db, await _creating(db, rag), fake)
+    res = await user_client.client.delete(f"/rags/{rag_id}")
+    assert res.status_code == 204
 
 
 async def test_push_to_open_pr_failure_keeps_open(db, sessionmaker, user_client):
@@ -208,7 +231,7 @@ async def test_sweep_marks_interrupted(db, sessionmaker, user_client, number):
     assert pr.error["code"] == "INTERRUPTED"
     rag = await db.get(Rag, rag_id)
     if number is None:
-        assert (pr.status, rag.status) == ("failed", "failed")
+        assert (pr.status, rag.status) == ("failed", "draft")
     else:
         assert (pr.status, rag.status) == ("open", "draft")
 

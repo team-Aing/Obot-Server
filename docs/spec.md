@@ -150,7 +150,7 @@ User 1─1 UserSettings
 
 ### 5.2 State machines
 
-**RAG `status`:** `draft` → `pr_open` → `merged`; `merged` → `changes_pending` (documents changed after merge) → `pr_open` → `merged`; any → `failed` on PR failure (retryable).
+**RAG `status`:** `draft` → `pr_open` → `merged`; `merged` → `changes_pending` (documents changed after merge) → `pr_open` → `merged`; any → `failed` on PR failure (retryable). A RAG that was never merged goes back to `draft` instead, with the reason kept on the PR's `error`, so the user can retry, change the target, or delete it (decided 2026-12-12).
 
 **PR `status`:** `creating` → `open` → `merged` | `closed`; `creating` → `failed`.
 PR progress steps (in order, `total = 4`):

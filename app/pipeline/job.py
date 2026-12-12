@@ -347,8 +347,9 @@ def _error_of(exc: Exception) -> tuple[str, str]:
 
 
 async def _fail(factory: Factory, pr_id: str, code: str, message: str) -> None:
-    """A PR that reached GitHub stays `open` (the push failed); one that never did is `failed`,
-    and so is its RAG (retryable, §5.2)."""
+    """A PR that reached GitHub stays `open` (the push failed); one that never did is `failed`.
+    Its RAG becomes `failed` (retryable, §5.2), or `draft` if it was never merged, so the user
+    can still change the target or delete it (decided 2026-12-12)."""
     async with factory() as db:
         pr = await db.get(PullRequest, pr_id)
         if pr is None:
@@ -363,7 +364,12 @@ async def _fail(factory: Factory, pr_id: str, code: str, message: str) -> None:
         if pr.number is not None:
             pr.status = "open"
         else:
-            pr.status, rag.status = "failed", "failed"
+            merged = await db.scalar(
+                select(PullRequest.pr_id).where(
+                    PullRequest.rag_id == rag.rag_id, PullRequest.status == "merged"
+                )
+            )
+            pr.status, rag.status = "failed", "failed" if merged else "draft"
         await db.commit()
 
 
