@@ -71,7 +71,7 @@ Core principles:
 | Templating | Jinja2 (template skeletons in §8.1) | proposed |
 | GitHub | **One GitHub App** for both login (user authorization) and repo access (installation), via `httpx` | proposed |
 | AI | Anthropic SDK, Claude Sonnet — fills template slots (§8) and drafts bot prompts. Uses **OBot's own** `ANTHROPIC_API_KEY` from the server `.env`, never the user's key. | proposed |
-| Embedding | **Qwen3-Embedding-4B**, served as model id `obot-embed-v1` behind an OpenAI-compatible API. Native dim 2560 → truncated to **1024** (MRL) and L2-normalized. Queries get the instruction prefix `Instruct: {query_task}\nQuery:{question}`; documents get no prefix. | ✅ confirmed (dim 1024 proposed) |
+| Embedding | **Qwen3-Embedding-4B**, served as model id `obot-embed` behind an OpenAI-compatible API. Native dim 2560 → truncated to **1024** (MRL) and L2-normalized. Queries get the instruction prefix `Instruct: {query_task}\nQuery:{question}`; documents get no prefix. | ✅ confirmed (dim 1024 proposed) |
 | OBot LLM | **gemma-4-26b-a4b-it**, served by vLLM behind an OpenAI-compatible `POST /llm/v1/chat/completions` on the OBot server. Thinking mode off for chatbot answers. | ✅ confirmed |
 | Tests | `pytest`, `pytest-asyncio`, `httpx.AsyncClient`; test DB is in-memory SQLite (`aiosqlite`), MySQL 8 only in CI for migrations (§16.1) | ✅ confirmed (2026-12-11) |
 | Lint/format | `ruff` | proposed |
@@ -293,8 +293,10 @@ See §9 for the exact file set and rules.
 - `POST /embed/v1/embeddings`, **OpenAI-compatible** request/response, so generated code can switch between OBot and user embeddings by changing only `base_url`.
 - Auth: `Authorization: Bearer {OBOT_EMBED_KEY}`. Missing/invalid/revoked → 401. Over limit → 429.
 - Usage (requests, tokens) aggregated per key per day.
-- **Model ids are versioned and frozen.** `obot-embed-v1` = Qwen3-Embedding-4B, 1024 dims, L2-normalized. The vectors behind an id must never change, because indexes committed in users' repos were built with it. A new model gets a new id. Old ids keep being served until no merged RAG uses them; moving a RAG to a new model happens through a change PR that re-embeds everything.
-- Rate limits per key (requests/min, tokens/day), configured via server env. Values are set after testing, before release (§12.0); until then no limit is enforced.
+- **Model ids are versioned and frozen.** `obot-embed` = Qwen3-Embedding-4B, 1024 dims, L2-normalized. The vectors behind an id must never change, because indexes committed in users' repos were built with it. A new model gets a new id (e.g. `obot-embed-2`). Old ids keep being served until no merged RAG uses them; moving a RAG to a new model happens through a change PR that re-embeds everything.
+- Request limits: at most **32** inputs per request, each at most **4000** characters (decided 2026-12-13); `model` must be `obot-embed`. Otherwise `400 VALIDATION_ERROR`. Generated code sends one query at a time.
+- Embedder busy (queued over 10 s behind other work) or `OBOT_EMBED_SERVER_URL` unset → `503 EMBED_UNAVAILABLE`; embedder failure → `502 EMBED_ERROR`.
+- Rate limits per key (requests/min, tokens/day), configured via server env (`OBOT_EMBED_RPM`, `OBOT_EMBED_TOKENS_PER_DAY`; empty or 0 = off). Values are set after testing, before release (§12.0); until then no limit is enforced.
 
 ### F-16 Admin dashboard ✅
 - `GET /admin/stats?period=7d|30d|all` (default `30d`): users, rags, documents, bots, pull_requests created in the period, and embedding_tokens used in it. Unknown period → 400.
@@ -851,7 +853,7 @@ The generated code picks the answer LLM by which key is set.
 | User embedding | Any OpenAI-compatible endpoint, user's responsibility; OBot keeps no provider list |
 | User-mode embedding timing | At user service startup, cached locally |
 | Index format | JSONL + sharded float16 `.npy` + manifest (§9.1) |
-| OBot embedding model | Qwen3-Embedding-4B → `obot-embed-v1` (1024 dims) |
+| OBot embedding model | Qwen3-Embedding-4B → `obot-embed` (1024 dims) |
 | OBot LLM model | gemma-4-26b-a4b-it, OpenAI-compatible `/llm/v1/chat/completions` |
 | Template runtime | Index loads when `obot_rag.router` is imported (`obot` mode manifest/checksum mismatch = boot error); `user` mode embeds in a background thread and chat returns 503 "obot index is warming up" until ready; bot aggregate = one in-memory SQLite table per document; manifest `content_hash` = SHA-256 of `chunks.jsonl`; chat `message` and each history `content` ≤ 1000 chars; generated Text-to-SQL uses a SQL function allowlist + nesting cap |
 | Work split | Task 1 = Lee Geonwoo, Task 2 = Shin Mingi (§14) |
@@ -894,7 +896,7 @@ Two backend developers work in parallel. Endpoint ownership follows the Notion A
 | Document processing | Upload endpoint, JSON/JSONL/CSV parsing (async, progress), flattening, schema analysis (port `lkw-k/Obot` `loader.py` / `schema.py`), replace/delete (#10, #19, #21) |
 | RAG setup | `POST /rags`, embedding mode change, target save incl. slug-collision + public-repo checks (#6, #7, #13) |
 | Generation pipeline | Claude fill (§8.3), chunking, index build (JSONL + `.npy` shards + manifest), commit + open PR job, open-PR reuse, retry/cache (#15, §8.4) |
-| OBot models | Embedding server `POST /embed/v1/embeddings` with Qwen3-Embedding-4B (`obot-embed-v1`), OBot LLM proxy for gemma-4-26b-a4b-it, per-key usage + rate limits (#33, F-15) |
+| OBot models | Embedding server `POST /embed/v1/embeddings` with Qwen3-Embedding-4B (`obot-embed`), OBot LLM proxy for gemma-4-26b-a4b-it, per-key usage + rate limits (#33, F-15) |
 | Keys | Key issue, encryption, verify, rotate (#23) |
 | Bots (AI side) | Prompt draft with Claude, bot edit (#25, #29) |
 | Admin | Stats and recent lists (#31, #32) |
@@ -1077,7 +1079,7 @@ The CD workflow uses its own concurrency group with `cancel-in-progress: false`:
 
 1. **Build** (GitHub-hosted runner) — Docker images with Buildx and the GitHub Actions cache:
    - `obot-server` (API + background worker; same image, different command) — every deploy.
-   - `obot-embed` (Qwen3-Embedding-4B) and `obot-llm` (vLLM + gemma-4-26b-a4b-it) — only when their Dockerfile or serving config changes (path filter). Model weights are downloaded on the server into a volume, never baked into the image or pulled in CI. Pin the model revision and the inference dependencies (torch, transformers, vLLM): F-15 requires the vectors behind `obot-embed-v1` never to change, so a rebuild that changes vectors needs a new model id.
+   - `obot-embed` (Qwen3-Embedding-4B) and `obot-llm` (vLLM + gemma-4-26b-a4b-it) — only when their Dockerfile or serving config changes (path filter). Model weights are downloaded on the server into a volume, never baked into the image or pulled in CI. Pin the model revision and the inference dependencies (torch, transformers, vLLM): F-15 requires the vectors behind `obot-embed` never to change, so a rebuild that changes vectors needs a new model id.
 2. **Push** to GHCR: every image as `ghcr.io/team-aing/<image>:<git-sha>` plus `:main`, where `<git-sha>` is the commit that built it. Model-server images keep their last tag until they are rebuilt. Images never contain `.env` or secrets.
 3. **Deploy** (self-hosted runner, labels `self-hosted, obot-prod`; job bound to the GitHub Environment `production` for history, no required reviewers):
    - Write the image tags (`OBOT_SERVER_TAG`, `OBOT_EMBED_TAG`, `OBOT_LLM_TAG`) into `deploy.env` in the deploy directory, a file that holds no secrets; compose reads it with `--env-file`. Never rewrite the secrets `.env`. Then `docker compose pull`.
