@@ -306,6 +306,7 @@ See §9 for the exact file set and rules.
 ### F-17 Deployment ✅
 - Single server (SV), Docker. Web API + embedding server on the same host.
 - All production secrets via server `.env` only. Never committed.
+- API container (decided 2026-12-13): runs as a non-root user with **one** uvicorn worker (job limits, background tasks and the startup sweep are per process); uploads and caches live on the `storage` volume; the port is published on `127.0.0.1` only, behind the host's reverse proxy, whose `X-Forwarded-*` headers are trusted (`--proxy-headers`). When the proxy serves the API under a prefix (the web client uses `/api/v1`), set `UVICORN_ROOT_PATH` so OAuth redirect URIs carry it.
 - PR pipeline env: `ANTHROPIC_API_KEY` (OBot's own, slot fill), `OBOT_FILL_MODEL` (default `claude-sonnet-5-5`), `OBOT_EMBED_SERVER_URL` + optional `OBOT_EMBED_SERVER_KEY` (internal embedding server, OpenAI-compatible; not a user `obk_` key, no usage records), `OBOT_PUBLIC_URL` (written into generated `config.json` as `obot_base_url`).
 
 ### F-18 Settings ❌
