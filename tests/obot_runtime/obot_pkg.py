@@ -18,7 +18,7 @@ from app.templating import (
 )
 
 OBOT_URL = "https://obot.test"
-MODEL = "obot-embed-v1"
+MODEL = "obot-embed"
 
 
 def fake_vectors(slug: str, rows: int, dim: int) -> np.ndarray:

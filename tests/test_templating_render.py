@@ -99,7 +99,7 @@ def _vecs(n, dim=4):
 
 def test_index_obot_mode():
     s = _slots()
-    f = _build("doc", RECORDS, s, "obot", "obot-embed-v1", _vecs(3))
+    f = _build("doc", RECORDS, s, "obot", "obot-embed", _vecs(3))
     b = "obot_rag/data/doc/"
     m = json.loads(f[b + "manifest.json"])
     arr = np.load(io.BytesIO(f[b + m["shards"][0]["file"]]), allow_pickle=False)
@@ -109,7 +109,7 @@ def test_index_obot_mode():
     assert m["content_hash"] == hashlib.sha256(f[b + "chunks.jsonl"]).hexdigest()
     assert (m["embedding_mode"], m["embedding_model"], m["dim"], m["normalized"]) == (
         "obot",
-        "obot-embed-v1",
+        "obot-embed",
         4,
         True,
     )

@@ -53,13 +53,13 @@ class JobDeps:
 
 
 @lru_cache
-def _http() -> httpx.AsyncClient:
+def shared_http() -> httpx.AsyncClient:
     # shortcut: one pooled client for the process lifetime (single uvicorn process, §3)
     return httpx.AsyncClient(limits=httpx.Limits(max_connections=20))
 
 
 def get_job_deps() -> JobDeps:
-    client = _http()
+    client = shared_http()
     return JobDeps(
         fill=partial(claude_fill.fill, client=client),
         embed=partial(embed.embed_chunks, client=client),

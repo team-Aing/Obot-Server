@@ -37,8 +37,8 @@ def test_corrupt_cache_is_a_miss(storage):
 
 def test_vectors_roundtrip():
     v = np.random.default_rng(0).random((3, 4), dtype=np.float32)
-    cache.save_vectors("k", "obot-embed-v1", v)
-    np.testing.assert_array_equal(cache.load_vectors("k", "obot-embed-v1"), v)
+    cache.save_vectors("k", "obot-embed", v)
+    np.testing.assert_array_equal(cache.load_vectors("k", "obot-embed"), v)
     assert cache.load_vectors("k", "other-model") is None
 
 
