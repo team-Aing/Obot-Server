@@ -594,3 +594,29 @@ async def get_api_key(
         key=keys.decrypt(active),
         created_at=active.created_at,
     )
+
+
+class RotateKeyRes(BaseModel):
+    key: str
+    revoked_key_prefix: str | None
+
+
+@router.post(
+    "/rags/{rag_id}/api-key/rotate",
+    response_model=RotateKeyRes,
+    summary="Revoke the active OBot embed key and issue a new one (obot mode only)",
+    responses={404: {"model": ErrorRes}},
+)
+async def rotate_api_key(
+    rag_id: str,
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_session),
+) -> RotateKeyRes:
+    rag = await get_owned_rag(db, rag_id, user)
+    await keys.lock_rag(db, rag)  # concurrent rotates must not leave 0 or 2 active keys
+    if rag.embedding_mode != "obot":
+        raise ApiError(404, "NOT_FOUND", "OBot 임베딩 모드에서만 API 키를 바꿀 수 있어요")
+    revoked = await keys.revoke_keys(db, rag_id)  # old key stops working at commit (F-10)
+    _, raw = await keys.issue_key(db, rag_id)
+    await db.commit()
+    return RotateKeyRes(key=raw, revoked_key_prefix=revoked[0] if revoked else None)
