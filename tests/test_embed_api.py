@@ -170,3 +170,17 @@ async def test_key_never_logged(client, embedder, key, caplog, monkeypatch):
     await _post(client, key)
     await _post(client, key)
     assert key not in caplog.text
+
+
+async def test_body_needs_a_key_first_and_is_bounded(client, embedder, key):
+    huge = {"model": "obot-embed", "input": ["x" * 4000] * 400}
+    keyless = await client.post(URL, json=huge)
+    assert keyless.status_code == 401  # rejected before the body is read
+    res = await _post(client, key, huge)
+    assert res.status_code == 400 and res.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert embedder.calls == []
+
+
+async def test_malformed_json_is_400(client, embedder, key):
+    res = await client.post(URL, content=b"{not json", headers={"Authorization": f"Bearer {key}"})
+    assert res.status_code == 400 and res.json()["error"]["code"] == "VALIDATION_ERROR"

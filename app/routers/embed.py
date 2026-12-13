@@ -6,8 +6,8 @@ import time
 from collections import deque
 
 import httpx
-from fastapi import APIRouter, Depends, Header
-from pydantic import BaseModel, field_validator
+from fastapi import APIRouter, Depends, Header, Request
+from pydantic import BaseModel, ValidationError, field_validator
 from sqlalchemy import select
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -28,6 +28,7 @@ router = APIRouter(prefix="/embed/v1", tags=["embedding"])
 MAX_INPUTS = 32  # decided 2026-12-13; generated code sends one question at a time
 MAX_CHARS = 4000
 BUSY_WAIT = 10.0  # seconds in the embedder queue (shared with PR jobs) before a 503
+MAX_BODY = 1_048_576  # 32 × 4000 chars fit even fully \u-escaped
 
 
 class EmbedReq(BaseModel):
@@ -122,13 +123,38 @@ async def _record_usage(db: AsyncSession, key: ApiKey, tokens: int) -> None:
     await db.commit()
 
 
-@router.post("/embeddings", response_model=EmbedRes)
+async def _read_req(request: Request) -> EmbedReq:
+    """The body is read only after the key checks out, and at most MAX_BODY bytes of it: this is
+    a public endpoint, so a keyless client must not make the server buffer a huge body."""
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_BODY:
+            raise ApiError(400, "VALIDATION_ERROR", "요청 본문이 너무 커요")
+    try:
+        return EmbedReq.model_validate_json(bytes(body))
+    except ValidationError as e:
+        msg = e.errors()[0].get("msg", "요청 형식이 올바르지 않아요").removeprefix("Value error, ")
+        raise ApiError(400, "VALIDATION_ERROR", msg) from None
+
+
+@router.post(
+    "/embeddings",
+    response_model=EmbedRes,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": EmbedReq.model_json_schema()}},
+        }
+    },
+)
 async def create_embeddings(
-    req: EmbedReq,
+    request: Request,
     key: ApiKey = Depends(_embed_key),
     db: AsyncSession = Depends(get_session),
     client: httpx.AsyncClient = Depends(shared_http),
 ) -> EmbedRes:
+    req = await _read_req(request)
     cfg = get_settings()
     if not cfg.obot_embed_server_url:
         raise ApiError(503, "EMBED_UNAVAILABLE", "OBot 임베딩 서버가 설정되지 않았어요")
