@@ -6,8 +6,11 @@ from datetime import timedelta
 
 import pytest
 from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
 
 from app.config import get_settings
+from app.db import Base
 from app.documents import service
 from app.models import Bot, Document, PullRequest, Rag, new_id, utcnow
 from tests.conftest import make_user, sign_in
@@ -409,7 +412,19 @@ async def test_replace_failure_after_staging_removes_incoming(user_client, rag, 
     assert not list(service.storage.doc_dir(rag.rag_id, doc_id).glob("incoming*"))
 
 
-async def test_large_parses_run_at_most_two_at_a_time(db, rag, factory, storage_dir, monkeypatch):
+@pytest.fixture
+async def own_conn_factory(tmp_path):
+    """One connection per session, as in production. The shared in-memory connection lets one
+    parallel parse's rollback undo another's uncommitted status write."""
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/t.db", poolclass=NullPool)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    yield async_sessionmaker(engine, expire_on_commit=False)
+    await engine.dispose()
+
+
+async def test_large_parses_run_at_most_two_at_a_time(own_conn_factory, storage_dir, monkeypatch):
+    factory = own_conn_factory
     running, peak = 0, 0
     lock = threading.Lock()
 
@@ -429,19 +444,21 @@ async def test_large_parses_run_at_most_two_at_a_time(db, rag, factory, storage_
     for i in range(4):
         doc = Document(
             doc_id=new_id("doc_"),
-            rag_id=rag.rag_id,
+            rag_id="rag_x",
             name=f"d{i}",
             slug=f"d{i}",
             filename=f"d{i}.csv",
             format="csv",
             status="processing",
         )
-        db.add(doc)
-        await db.commit()
+        async with factory() as db:
+            db.add(doc)
+            await db.commit()
         path = service.source_path(doc)
         path.parent.mkdir(parents=True)
         path.write_bytes(b"x" * (service.INLINE_MAX_BYTES + 1))
         ids.append(doc.doc_id)
     await asyncio.gather(*(service.parse_document(factory, d) for d in ids))
     assert peak == 2
-    assert [(await _doc(db, d)).status for d in ids] == ["ok"] * 4
+    async with factory() as db:
+        assert [(await _doc(db, d)).status for d in ids] == ["ok"] * 4
