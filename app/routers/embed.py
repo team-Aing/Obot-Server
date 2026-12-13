@@ -8,7 +8,7 @@ from collections import deque
 import httpx
 from fastapi import APIRouter, Depends, Header, Request
 from pydantic import BaseModel, ValidationError, field_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -91,7 +91,7 @@ def _check_rpm(key: ApiKey, limit: int) -> None:
     if not limit:
         return
     now = time.monotonic()
-    window = _recent.setdefault(key.key_id, deque())
+    window = _recent.setdefault(key.rag_id, deque())  # per RAG: rotating the key must not reset it
     while window and window[0] <= now - 60:
         window.popleft()
     if len(window) >= limit:
@@ -103,8 +103,11 @@ def _check_rpm(key: ApiKey, limit: int) -> None:
 async def _check_tokens(db: AsyncSession, key: ApiKey, limit: int) -> None:
     if not limit:
         return
-    q = select(UsageRecord.tokens).where(
-        UsageRecord.key_id == key.key_id, UsageRecord.day == utcnow().date()
+    # every key of the RAG counts, revoked ones too: rotating the key must not reset the limit
+    q = (
+        select(func.sum(UsageRecord.tokens))
+        .join(ApiKey, ApiKey.key_id == UsageRecord.key_id)
+        .where(ApiKey.rag_id == key.rag_id, UsageRecord.day == utcnow().date())
     )
     if (await db.scalar(q) or 0) >= limit:
         log.warning("embed daily token limit hit for key %s", key.prefix)

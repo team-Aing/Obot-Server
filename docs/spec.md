@@ -296,7 +296,7 @@ See §9 for the exact file set and rules.
 - **Model ids are versioned and frozen.** `obot-embed` = Qwen3-Embedding-4B, 1024 dims, L2-normalized. The vectors behind an id must never change, because indexes committed in users' repos were built with it. A new model gets a new id (e.g. `obot-embed-2`). Old ids keep being served until no merged RAG uses them; moving a RAG to a new model happens through a change PR that re-embeds everything.
 - Request limits: at most **32** inputs per request, each at most **4000** characters (decided 2026-12-13); `model` must be `obot-embed`. Otherwise `400 VALIDATION_ERROR`. Generated code sends one query at a time.
 - Embedder busy (queued over 10 s behind other work) or `OBOT_EMBED_SERVER_URL` unset → `503 EMBED_UNAVAILABLE`; embedder failure → `502 EMBED_ERROR`.
-- Rate limits per key (requests/min, tokens/day), configured via server env (`OBOT_EMBED_RPM`, `OBOT_EMBED_TOKENS_PER_DAY`; empty or 0 = off). Values are set after testing, before release (§12.0); until then no limit is enforced.
+- Rate limits per RAG, across all its keys so rotating does not reset them (requests/min, tokens/day), configured via server env (`OBOT_EMBED_RPM`, `OBOT_EMBED_TOKENS_PER_DAY`; empty or 0 = off). Values are set after testing, before release (§12.0); until then no limit is enforced.
 
 ### F-16 Admin dashboard ✅
 - `GET /admin/stats?period=7d|30d|all` (default `30d`): users, rags, documents, bots, pull_requests created in the period, and embedding_tokens used in it. Unknown period → 400.
@@ -817,7 +817,7 @@ The generated code picks the answer LLM by which key is set.
 - Ownership checks on every resource (404 for non-owned).
 - Uploaded files: enforce size limit before full read; parse with safe parsers only; never execute content.
 - OAuth `state` verification; session cookies HttpOnly + Secure + SameSite.
-- Rate-limit the embedding and OBot LLM APIs per key (429). Values are set before release; not enforced until then (§12.0).
+- Rate-limit the embedding and OBot LLM APIs per RAG, not per key, so rotation does not reset them (429). Values are set before release; not enforced until then (§12.0).
 - GitHub user tokens: encrypted at rest, used only for listing installations/repos.
 - Webhooks: signature verified, deliveries de-duplicated.
 - Public target repos require explicit confirmation before committing user data (F-06).
