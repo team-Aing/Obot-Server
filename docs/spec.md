@@ -552,7 +552,7 @@ Both login endpoints accept an optional `next` query param (a relative path only
 
 **`POST /rags/{rag_id}/api-key/rotate`**
 ```json
-{"key":"obk_live_yyyy","revoked_key_prefix":"obk_live_xx"}
+{"key":"obk_live_yyyy","revoked_key_prefix":"obk_live_ab12"}  // null if there was no active key
 ```
 
 **`GET /rags/{rag_id}/api-key/usage?from&to`** ⏳
