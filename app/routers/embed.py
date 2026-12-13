@@ -1,9 +1,11 @@
 """OBot embedding API (spec F-15, §7 #33): OpenAI-compatible, authorized by a RAG's `obk_` key.
 Generated chatbots in `obot` mode call it to embed each question."""
 
+import asyncio
 import logging
 import time
 from collections import deque
+from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import APIRouter, Depends, Header, Request
@@ -85,6 +87,7 @@ async def _embed_key(
 # shortcut: per-process request window; correct while the server runs one uvicorn worker (F-17),
 # move to Redis or MySQL if it ever runs several
 _recent: dict[str, deque[float]] = {}
+_rag_turns: dict[str, asyncio.Lock] = {}  # shortcut: same one-worker limit as _recent
 
 
 def _check_rpm(key: ApiKey, limit: int) -> None:
@@ -95,7 +98,7 @@ def _check_rpm(key: ApiKey, limit: int) -> None:
     while window and window[0] <= now - 60:
         window.popleft()
     if len(window) >= limit:
-        log.warning("embed rate limit hit for key %s", key.prefix)
+        log.warning("embed rate limit hit for rag %s via key %s", key.rag_id, key.prefix)
         raise ApiError(429, "RATE_LIMITED", "요청이 너무 많아요. 잠시 뒤 다시 시도해 주세요")
     window.append(now)
 
@@ -110,7 +113,7 @@ async def _check_tokens(db: AsyncSession, key: ApiKey, limit: int) -> None:
         .where(ApiKey.rag_id == key.rag_id, UsageRecord.day == utcnow().date())
     )
     if (await db.scalar(q) or 0) >= limit:
-        log.warning("embed daily token limit hit for key %s", key.prefix)
+        log.warning("embed daily token limit hit for rag %s via key %s", key.rag_id, key.prefix)
         raise ApiError(429, "RATE_LIMITED", "오늘 쓸 수 있는 임베딩 토큰을 다 썼어요")
 
 
@@ -122,6 +125,23 @@ def usage_upsert(dialect: str, key_id: str, tokens: int):
         return mysql_insert(UsageRecord).values(**row).on_duplicate_key_update(**add)
     stmt = sqlite_insert(UsageRecord).values(**row)
     return stmt.on_conflict_do_update(index_elements=["key_id", "day"], set_=add)
+
+
+@asynccontextmanager
+async def _rag_turn(rag_id: str):
+    """One request per RAG from token check to usage write, so parallel requests cannot all pass
+    the check before any is counted. The GPU runs one batch at a time anyway (EMBEDS)."""
+    lock = _rag_turns.setdefault(rag_id, asyncio.Lock())
+    try:
+        await asyncio.wait_for(lock.acquire(), BUSY_WAIT)
+    except TimeoutError:
+        raise ApiError(
+            503, "EMBED_UNAVAILABLE", "요청이 밀려 있어요. 잠시 뒤 다시 시도해 주세요"
+        ) from None
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 async def _record_usage(db: AsyncSession, key: ApiKey, tokens: int) -> None:
@@ -165,15 +185,16 @@ async def create_embeddings(
     if not cfg.obot_embed_server_url:
         raise ApiError(503, "EMBED_UNAVAILABLE", "OBot 임베딩 서버가 설정되지 않았어요")
     _check_rpm(key, cfg.obot_embed_rpm)
-    await _check_tokens(db, key, cfg.obot_embed_tokens_per_day)
-    await db.commit()  # give the connection back while the embedder works
-    try:
-        vectors, tokens = await embed.embed_batch(req.input, client, BUSY_WAIT)
-    except embed.EmbedBusy as e:
-        raise ApiError(503, "EMBED_UNAVAILABLE", str(e)) from None
-    except embed.EmbedError as e:
-        raise ApiError(502, "EMBED_ERROR", str(e)) from None
-    await _record_usage(db, key, tokens)
+    async with _rag_turn(key.rag_id):
+        await _check_tokens(db, key, cfg.obot_embed_tokens_per_day)
+        await db.commit()  # give the connection back while the embedder works
+        try:
+            vectors, tokens = await embed.embed_batch(req.input, client, BUSY_WAIT)
+        except embed.EmbedBusy as e:
+            raise ApiError(503, "EMBED_UNAVAILABLE", str(e)) from None
+        except embed.EmbedError as e:
+            raise ApiError(502, "EMBED_ERROR", str(e)) from None
+        await _record_usage(db, key, tokens)
     rows = [EmbedRow(index=i, embedding=v) for i, v in enumerate(vectors.tolist())]
     return EmbedRes(
         data=rows,

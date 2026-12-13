@@ -43,6 +43,7 @@ def embedder(app, monkeypatch):
     client = httpx.AsyncClient(transport=httpx.MockTransport(fake.handler))
     app.dependency_overrides[shared_http] = lambda: client
     embed_api._recent.clear()
+    embed_api._rag_turns.clear()
     yield fake
     get_settings.cache_clear()
 
@@ -227,3 +228,22 @@ async def test_rotating_the_key_keeps_the_rpm_limit(client, embedder, key, db, m
     assert (await _post(client, key)).status_code == 200
     new_key = await _rotate(db, key)
     assert (await _post(client, new_key)).status_code == 429
+
+
+async def test_parallel_requests_cannot_overshoot_the_daily_limit(
+    client, embedder, key, monkeypatch
+):
+    monkeypatch.setenv("OBOT_EMBED_TOKENS_PER_DAY", "10")
+    get_settings.cache_clear()
+    codes = sorted(
+        r.status_code for r in await asyncio.gather(*(_post(client, key) for _ in range(5)))
+    )
+    assert codes == [200, 200, 429, 429, 429]  # 7, 14 ≥ 10: the rest are blocked, not let through
+
+
+async def test_requests_queued_too_long_on_one_rag_get_503(client, embedder, key, db, monkeypatch):
+    monkeypatch.setattr(embed_api, "BUSY_WAIT", 0.01)
+    rag_id = (await keys.verify_embed_key(db, key)).rag_id
+    async with embed_api._rag_turn(rag_id):
+        res = await _post(client, key)
+    assert res.status_code == 503 and res.json()["error"]["code"] == "EMBED_UNAVAILABLE"
