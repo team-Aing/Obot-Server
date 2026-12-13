@@ -5,7 +5,7 @@ This repo is the backend: web API, GitHub App login and repo access, DataGSM log
 The web UI lives in `team-Aing/Obot-client`; the chatbot itself runs in the user's service from the generated `obot_rag/` code.
 
 - Stack: Python 3.12, uv, FastAPI + Pydantic v2, MySQL 8 (SQLAlchemy 2 async + `asyncmy` + Alembic), Jinja2, pytest, ruff (§3).
-- Models: Claude Sonnet fills template slots and drafts bot prompts · Qwen3-Embedding-4B served as `obot-embed-v1` (1024 dims) · gemma-4-26b-a4b-it as the OBot LLM.
+- Models: Claude Sonnet fills template slots and drafts bot prompts · Qwen3-Embedding-4B served as `obot-embed` (1024 dims) · gemma-4-26b-a4b-it as the OBot LLM.
 
 ## Spec
 

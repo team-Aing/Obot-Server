@@ -55,7 +55,7 @@ async def test_batches_and_orders():
     v = await _embed(_server(reverse=True), texts, calls)
     assert [len(json.loads(c.content)["input"]) for c in calls] == [64, 64, 2]
     assert str(calls[0].url) == "http://embed.test/v1/embeddings"
-    assert json.loads(calls[0].content)["model"] == "obot-embed-v1"
+    assert json.loads(calls[0].content)["model"] == "obot-embed"
     expected = np.asarray(_vec(129, 2560)[:1024], dtype=np.float32)
     np.testing.assert_allclose(v[129], expected / np.linalg.norm(expected), rtol=1e-5)
 

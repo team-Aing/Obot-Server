@@ -102,7 +102,7 @@ def _doc(slug="products", mode="obot"):
     slots = default_slots(RECORDS, "p.csv")
     recs, chunks = prepare_index(RECORDS, slots)
     vectors = np.ones((len(chunks), 4), dtype=np.float32) if mode == "obot" else None
-    model = "obot-embed-v1" if mode == "obot" else None
+    model = "obot-embed" if mode == "obot" else None
     index = build_index_files(slug, recs, chunks, mode, model, vectors)
     return f.DocBuild("doc_1", slug, "p.csv", slots, index)
 

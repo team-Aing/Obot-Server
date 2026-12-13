@@ -21,6 +21,7 @@ from app.routers import admin, rags
 from app.routers.auth import router as auth_router
 from app.routers.bots import router as bots_router
 from app.routers.documents import router as documents_router
+from app.routers.embed import router as embed_router
 from app.routers.github import router as github_router
 from app.routers.pull_requests import router as pull_requests_router
 from app.routers.users import router as users_router
@@ -54,6 +55,7 @@ def create_app() -> FastAPI:
     app.include_router(admin.router)
     app.include_router(rags.router)
     app.include_router(documents_router)
+    app.include_router(embed_router)
     app.include_router(bots_router)
     app.include_router(pull_requests_router)
     app.include_router(webhook_router)

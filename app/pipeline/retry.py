@@ -22,10 +22,11 @@ async def send(
     label: str,
     ok: tuple[int, ...] = (200,),
     retry_on: frozenset[int] = TRANSIENT,
+    retries: int = RETRIES,
 ) -> httpx.Response | None:
     """The first response whose status is in `ok`; None once retries are used up or a status
     that will not change on retry comes back. Logs status codes only, never bodies or headers."""
-    for attempt in range(RETRIES + 1):
+    for attempt in range(retries + 1):
         try:
             r = await request()
         except httpx.HTTPError as e:
@@ -35,9 +36,9 @@ async def send(
                 return r
             status = r.status_code
             if status not in retry_on:
-                attempt = RETRIES  # give up now
+                attempt = retries  # give up now
         log.warning("%s attempt %d failed: %s", label, attempt + 1, status)
-        if attempt >= RETRIES:
+        if attempt >= retries:
             return None
         await _sleep(2**attempt)
     return None

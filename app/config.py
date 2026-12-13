@@ -61,6 +61,11 @@ class Settings:
     obot_embed_server_key: str = field(
         default_factory=lambda: os.environ.get("OBOT_EMBED_SERVER_KEY", "")
     )
+    # per-key limits of the public embedding API (F-15); 0 = off until values are set
+    obot_embed_rpm: int = field(default_factory=lambda: int(os.environ.get("OBOT_EMBED_RPM") or 0))
+    obot_embed_tokens_per_day: int = field(
+        default_factory=lambda: int(os.environ.get("OBOT_EMBED_TOKENS_PER_DAY") or 0)
+    )
     obot_public_url: str = field(
         default_factory=lambda: os.environ.get("OBOT_PUBLIC_URL", "").rstrip("/")
     )
