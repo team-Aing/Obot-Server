@@ -267,7 +267,7 @@ Static content served by the web client. Server: no work beyond auth endpoints.
 
 ### F-10 API key management ✅ (usage ⏳)
 - `GET /rags/{id}/api-key` returns the full key for copying. Not `obot` mode → 404.
-- `POST /rags/{id}/api-key/rotate`: issue new key, **revoke old key immediately**, return the full new key once in the response plus `revoked_key_prefix`.
+- `POST /rags/{id}/api-key/rotate`: issue new key, **revoke old key immediately**, return the full new key once in the response plus `revoked_key_prefix` (`null` if the RAG had no active key). Runs under the RAG lock; any RAG status. Not `obot` mode → 404.
 - Keys are stored **encrypted (reversible)**, not hashed, so users can re-copy them (confirmed). Use authenticated encryption (e.g. Fernet/AES-GCM) with the master key in server env `OBOT_KEY_ENCRYPTION_KEY`. Also store a SHA-256 hash for fast lookup on verify.
 - ⏳ `GET /rags/{id}/api-key/usage?from&to`.
 
@@ -552,7 +552,7 @@ Both login endpoints accept an optional `next` query param (a relative path only
 
 **`POST /rags/{rag_id}/api-key/rotate`**
 ```json
-{"key":"obk_live_yyyy","revoked_key_prefix":"obk_live_xx"}
+{"key":"obk_live_yyyy","revoked_key_prefix":"obk_live_ab12"}  // null if there was no active key
 ```
 
 **`GET /rags/{rag_id}/api-key/usage?from&to`** ⏳
