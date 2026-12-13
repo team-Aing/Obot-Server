@@ -10,9 +10,9 @@ from sqlalchemy import select
 
 from app import keys
 from app.config import get_settings
+from app.http import shared_http
 from app.models import Rag, UsageRecord, new_id
 from app.pipeline import embed
-from app.pipeline.job import shared_http
 from app.routers import embed as embed_api
 from tests.conftest import make_user
 
@@ -127,6 +127,7 @@ async def test_embedder_failure_is_502_and_not_counted(client, embedder, key, db
     embedder.status = 500
     res = await _post(client, key)
     assert res.status_code == 502 and res.json()["error"]["code"] == "EMBED_ERROR"
+    assert len(embedder.calls) == 1  # one attempt: the GPU slot is not held for retries
     assert (await db.execute(select(UsageRecord))).scalars().all() == []
 
 
@@ -184,3 +185,21 @@ async def test_body_needs_a_key_first_and_is_bounded(client, embedder, key):
 async def test_malformed_json_is_400(client, embedder, key):
     res = await client.post(URL, content=b"{not json", headers={"Authorization": f"Bearer {key}"})
     assert res.status_code == 400 and res.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+async def test_non_json_reply_is_502(client, embedder, key, app):
+    bad = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, text="<html>"))
+    )
+    app.dependency_overrides[shared_http] = lambda: bad
+    res = await _post(client, key)
+    assert res.status_code == 502 and res.json()["error"]["code"] == "EMBED_ERROR"
+
+
+def test_mysql_usage_upsert_adds_to_the_existing_row():
+    from sqlalchemy.dialects import mysql
+
+    sql = str(embed_api.usage_upsert("mysql", "key_1", 7).compile(dialect=mysql.dialect()))
+    assert "ON DUPLICATE KEY UPDATE" in sql
+    assert "requests = (usage_records.requests + " in sql
+    assert "tokens = (usage_records.tokens + " in sql

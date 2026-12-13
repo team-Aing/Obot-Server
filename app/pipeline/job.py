@@ -8,10 +8,9 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from functools import lru_cache, partial
+from functools import partial
 from pathlib import Path
 
-import httpx
 import numpy as np
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -20,6 +19,7 @@ from app import keys
 from app.documents import storage
 from app.documents.schema import DocSchema
 from app.errors import ApiError
+from app.http import shared_http
 from app.models import Bot, Document, PullRequest, Rag
 from app.pipeline import cache, claude_fill, embed, github_write
 from app.pipeline.claude_fill import LlmError
@@ -50,12 +50,6 @@ class JobDeps:
     fill: Callable[[str, str, DocSchema, list[dict]], Awaitable[DocSlots]]
     embed: Callable[[list[str]], Awaitable[np.ndarray]]
     writer_for: Callable[[str], Awaitable[RepoWriter]]
-
-
-@lru_cache
-def shared_http() -> httpx.AsyncClient:
-    # shortcut: one pooled client for the process lifetime (single uvicorn process, §3)
-    return httpx.AsyncClient(limits=httpx.Limits(max_connections=20))
 
 
 def get_job_deps() -> JobDeps:

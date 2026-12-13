@@ -17,9 +17,9 @@ from app import keys
 from app.config import get_settings
 from app.db import get_session
 from app.errors import ApiError
+from app.http import shared_http
 from app.models import ApiKey, UsageRecord, utcnow
 from app.pipeline import embed
-from app.pipeline.job import shared_http
 
 log = logging.getLogger(__name__)
 
@@ -76,6 +76,7 @@ async def _embed_key(
 ) -> ApiKey:
     scheme, _, raw = authorization.partition(" ")
     key = await keys.verify_embed_key(db, raw.strip()) if scheme.lower() == "bearer" else None
+    await db.commit()  # return the connection: the body is read next, and a client may be slow
     if key is None:
         raise ApiError(401, "UNAUTHORIZED", "OBot 임베딩 키가 올바르지 않아요")
     return key
@@ -110,16 +111,18 @@ async def _check_tokens(db: AsyncSession, key: ApiKey, limit: int) -> None:
         raise ApiError(429, "RATE_LIMITED", "오늘 쓸 수 있는 임베딩 토큰을 다 썼어요")
 
 
-async def _record_usage(db: AsyncSession, key: ApiKey, tokens: int) -> None:
-    """Adds one request and its tokens to today's row (one atomic upsert)."""
-    row = {"key_id": key.key_id, "day": utcnow().date(), "requests": 1, "tokens": tokens}
+def usage_upsert(dialect: str, key_id: str, tokens: int):
+    """One atomic statement adding a request and its tokens to the key's row for today."""
+    row = {"key_id": key_id, "day": utcnow().date(), "requests": 1, "tokens": tokens}
     add = {"requests": UsageRecord.requests + 1, "tokens": UsageRecord.tokens + tokens}
-    if db.bind.dialect.name == "mysql":
-        stmt = mysql_insert(UsageRecord).values(**row).on_duplicate_key_update(**add)
-    else:
-        stmt = sqlite_insert(UsageRecord).values(**row)
-        stmt = stmt.on_conflict_do_update(index_elements=["key_id", "day"], set_=add)
-    await db.execute(stmt)
+    if dialect == "mysql":
+        return mysql_insert(UsageRecord).values(**row).on_duplicate_key_update(**add)
+    stmt = sqlite_insert(UsageRecord).values(**row)
+    return stmt.on_conflict_do_update(index_elements=["key_id", "day"], set_=add)
+
+
+async def _record_usage(db: AsyncSession, key: ApiKey, tokens: int) -> None:
+    await db.execute(usage_upsert(db.bind.dialect.name, key.key_id, tokens))
     await db.commit()
 
 
