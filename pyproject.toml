@@ -15,6 +15,7 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.1.10",
     "PyJWT>=2.10.0",
     "python-multipart>=0.0.34",
+    "uvicorn[standard]>=0.56.0",
 ]
 
 [dependency-groups]
