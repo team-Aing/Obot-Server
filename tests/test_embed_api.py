@@ -203,3 +203,27 @@ def test_mysql_usage_upsert_adds_to_the_existing_row():
     assert "ON DUPLICATE KEY UPDATE" in sql
     assert "requests = (usage_records.requests + " in sql
     assert "tokens = (usage_records.tokens + " in sql
+
+
+async def _rotate(db, raw: str) -> str:
+    rag_id = (await keys.verify_embed_key(db, raw)).rag_id
+    await keys.revoke_keys(db, rag_id)
+    _, new_raw = await keys.issue_key(db, rag_id)
+    await db.commit()
+    return new_raw
+
+
+async def test_rotating_the_key_keeps_the_daily_token_limit(client, embedder, key, db, monkeypatch):
+    monkeypatch.setenv("OBOT_EMBED_TOKENS_PER_DAY", "10")
+    get_settings.cache_clear()
+    assert [(await _post(client, key)).status_code for _ in range(2)] == [200, 200]
+    new_key = await _rotate(db, key)
+    assert (await _post(client, new_key)).status_code == 429
+
+
+async def test_rotating_the_key_keeps_the_rpm_limit(client, embedder, key, db, monkeypatch):
+    monkeypatch.setenv("OBOT_EMBED_RPM", "1")
+    get_settings.cache_clear()
+    assert (await _post(client, key)).status_code == 200
+    new_key = await _rotate(db, key)
+    assert (await _post(client, new_key)).status_code == 429
