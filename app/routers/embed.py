@@ -5,7 +5,7 @@ import asyncio
 import logging
 import time
 from collections import deque
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 
 import httpx
 from fastapi import APIRouter, Depends, Header, Request
@@ -87,7 +87,7 @@ async def _embed_key(
 # shortcut: per-process request window; correct while the server runs one uvicorn worker (F-17),
 # move to Redis or MySQL if it ever runs several
 _recent: dict[str, deque[float]] = {}
-_rag_turns: dict[str, asyncio.Lock] = {}  # shortcut: same one-worker limit as _recent
+_rag_turns: dict[str, asyncio.Lock] = {}  # shortcut: as _recent; entries live until restart
 
 
 def _check_rpm(key: ApiKey, limit: int) -> None:
@@ -185,11 +185,14 @@ async def create_embeddings(
     if not cfg.obot_embed_server_url:
         raise ApiError(503, "EMBED_UNAVAILABLE", "OBot 임베딩 서버가 설정되지 않았어요")
     _check_rpm(key, cfg.obot_embed_rpm)
-    async with _rag_turn(key.rag_id):
-        await _check_tokens(db, key, cfg.obot_embed_tokens_per_day)
+    start = time.monotonic()
+    limit = cfg.obot_embed_tokens_per_day
+    async with _rag_turn(key.rag_id) if limit else nullcontext():
+        await _check_tokens(db, key, limit)
         await db.commit()  # give the connection back while the embedder works
+        wait = max(0.0, BUSY_WAIT - (time.monotonic() - start))  # both queues share one wait
         try:
-            vectors, tokens = await embed.embed_batch(req.input, client, BUSY_WAIT)
+            vectors, tokens = await embed.embed_batch(req.input, client, wait)
         except embed.EmbedBusy as e:
             raise ApiError(503, "EMBED_UNAVAILABLE", str(e)) from None
         except embed.EmbedError as e:

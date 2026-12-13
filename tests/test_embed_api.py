@@ -242,8 +242,19 @@ async def test_parallel_requests_cannot_overshoot_the_daily_limit(
 
 
 async def test_requests_queued_too_long_on_one_rag_get_503(client, embedder, key, db, monkeypatch):
+    monkeypatch.setenv("OBOT_EMBED_TOKENS_PER_DAY", "1000")
+    get_settings.cache_clear()
     monkeypatch.setattr(embed_api, "BUSY_WAIT", 0.01)
     rag_id = (await keys.verify_embed_key(db, key)).rag_id
     async with embed_api._rag_turn(rag_id):
         res = await _post(client, key)
     assert res.status_code == 503 and res.json()["error"]["code"] == "EMBED_UNAVAILABLE"
+
+
+async def test_failed_request_releases_the_rag_turn(client, embedder, key, monkeypatch):
+    monkeypatch.setenv("OBOT_EMBED_TOKENS_PER_DAY", "1000")
+    get_settings.cache_clear()
+    embedder.status = 500
+    assert (await _post(client, key)).status_code == 502
+    embedder.status = 200
+    assert (await _post(client, key)).status_code == 200
