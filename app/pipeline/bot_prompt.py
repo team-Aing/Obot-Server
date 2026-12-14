@@ -38,7 +38,7 @@ def _user_message(
     name: str, role: str, tone: str, language: str, docs: list[tuple[str, list[str]]]
 ) -> str:
     bot = {"name": name, "role": role, "tone": TONES[tone], "language": language}
-    documents = [{"name": n, "fields": f[:MAX_FIELDS]} for n, f in docs]
+    documents = [{"name": n, "fields": [x[:100] for x in f[:MAX_FIELDS]]} for n, f in docs]
     return (
         f"<bot>{as_data(bot)}</bot>\n<documents>{as_data(documents)}</documents>\n"
         "Write the system prompt."

@@ -66,13 +66,13 @@ async def draft_prompt(
     db: AsyncSession = Depends(get_session),
     client: httpx.AsyncClient = Depends(shared_http),
 ) -> PromptDraftRes:
-    rag = await get_owned_rag(db, req.rag_id, user)
-    docs = [(d.name, d.fields or []) for d in await _rag_docs(db, rag, req.doc_ids)]
-    await db.commit()  # give the connection back while Claude writes
     if user.user_id in _drafting:
         raise ApiError(429, "RATE_LIMITED", "이미 초안을 만들고 있어요. 잠시만 기다려 주세요")
-    _drafting.add(user.user_id)
+    _drafting.add(user.user_id)  # no await since the check: atomic under asyncio
     try:
+        rag = await get_owned_rag(db, req.rag_id, user)
+        docs = [(d.name, d.fields or []) for d in await _rag_docs(db, rag, req.doc_ids)]
+        await db.commit()  # give the connection back while Claude writes
         text = await bot_prompt.draft(req.name, req.role, req.tone, req.language, docs, client)
     except LlmError as e:
         raise ApiError(502, "LLM_ERROR", str(e)) from None
