@@ -505,3 +505,16 @@ async def test_webhook_signed_non_json_is_400(webhook_client):
         headers={"X-GitHub-Event": "pull_request", "X-Hub-Signature-256": _sign(body)},
     )
     assert r.status_code == 400
+
+
+async def test_webhook_body_is_capped_before_the_signature_check(webhook_client, monkeypatch):
+    from app.routers import webhook as webhook_api
+
+    monkeypatch.setattr(webhook_api, "MAX_BODY", 100)
+    body = b"x" * 101
+    r = await webhook_client.post(
+        "/github/webhook",
+        content=body,
+        headers={"X-GitHub-Event": "pull_request", "X-Hub-Signature-256": _sign(body)},
+    )
+    assert r.status_code == 413

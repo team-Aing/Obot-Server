@@ -290,6 +290,15 @@ def _detail(bot: Bot) -> BotDetailRes:
 NOT_NULL = ("name", "doc_ids", "system_prompt")  # nullable columns may be cleared, these not
 
 
+async def _lock_bot_rag(db: AsyncSession, bot: Bot) -> Rag:
+    """The bot's RAG under the write lock (409 while its PR is being built)."""
+    rag = await db.get(Rag, bot.rag_id)
+    if rag is None:  # deleted meanwhile, and the bot with it (cascade)
+        raise ApiError(404, "NOT_FOUND", "봇을 찾을 수 없어요")
+    await lock_for_write(db, rag)
+    return rag
+
+
 class BotPatchReq(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str | None = Field(default=None, min_length=1, max_length=100)
@@ -319,8 +328,7 @@ async def patch_bot(
     db: AsyncSession = Depends(get_session),
 ) -> BotDetailRes:
     bot = await get_owned_bot(db, bot_id, user)
-    rag = await db.get(Rag, bot.rag_id)
-    await lock_for_write(db, rag)  # 409 while a PR job is reading this RAG's bots
+    rag = await _lock_bot_rag(db, bot)  # 409 while a PR job is reading this RAG's bots
     await db.refresh(bot)  # a job may have shipped it (draft → pr_open) before we got the lock
     sent = req.model_dump(exclude_unset=True)
     changes = {f: v for f, v in sent.items() if getattr(bot, f) != v}  # re-saves mark nothing
@@ -342,7 +350,7 @@ async def delete_bot(
     db: AsyncSession = Depends(get_session),
 ) -> Response:
     bot = await get_owned_bot(db, bot_id, user)
-    await lock_for_write(db, await db.get(Rag, bot.rag_id))  # 409 while a PR job ships it
+    await _lock_bot_rag(db, bot)  # 409 while a PR job ships it
     await db.delete(bot)
     await db.commit()
     return Response(status_code=204)

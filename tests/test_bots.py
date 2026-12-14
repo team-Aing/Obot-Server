@@ -467,3 +467,10 @@ async def test_delete_bot_while_pr_is_creating_is_409(app, db, client):
     await db.commit()
     assert (await si.client.delete(f"/bots/{bot.bot_id}")).status_code == 409
     assert await db.get(Bot, bot.bot_id) is not None
+
+
+async def test_ordinary_words_are_not_mistaken_for_keys(app, db, client):
+    si, _, _, bot = await _bot_setup(db, client)
+    for prompt in ("risk-assessment 결과를 알려줘", "desk-reservation 문의", "task_management"):
+        r = await si.client.patch(f"/bots/{bot.bot_id}", json={"system_prompt": prompt})
+        assert r.status_code == 200, prompt
