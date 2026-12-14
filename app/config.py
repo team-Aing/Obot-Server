@@ -66,6 +66,17 @@ class Settings:
     obot_embed_tokens_per_day: int = field(
         default_factory=lambda: int(os.environ.get("OBOT_EMBED_TOKENS_PER_DAY") or 0)
     )
+    # OBot LLM API (F-15a): the internal chat server and its limits; 0 = off until values are set
+    obot_llm_server_url: str = field(
+        default_factory=lambda: os.environ.get("OBOT_LLM_SERVER_URL", "").rstrip("/")
+    )
+    obot_llm_server_key: str = field(
+        default_factory=lambda: os.environ.get("OBOT_LLM_SERVER_KEY", "")
+    )
+    obot_llm_rpm: int = field(default_factory=lambda: int(os.environ.get("OBOT_LLM_RPM") or 0))
+    obot_llm_tokens_per_day: int = field(
+        default_factory=lambda: int(os.environ.get("OBOT_LLM_TOKENS_PER_DAY") or 0)
+    )
     obot_public_url: str = field(
         default_factory=lambda: os.environ.get("OBOT_PUBLIC_URL", "").rstrip("/")
     )

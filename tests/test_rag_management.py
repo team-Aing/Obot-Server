@@ -517,3 +517,82 @@ async def test_rotate_api_key_requires_csrf(app, db, client):
 
     r = await si.client.post(f"/rags/{rag.rag_id}/api-key/rotate")
     assert r.status_code == 403
+
+
+# ── LLM key (F-10, #43) ───────────────────────────────────────────────────────
+
+
+async def test_llm_key_is_issued_once_in_either_embedding_mode(app, db, client):
+    user = await make_user(db)
+    rag = await _make_rag(db, user.user_id, embedding_mode="user")
+    await db.commit()
+    si = await sign_in(db, client, user)
+
+    first = await si.client.post(f"/rags/{rag.rag_id}/llm-key")
+    again = await si.client.post(f"/rags/{rag.rag_id}/llm-key")
+    assert first.status_code == 200 and first.json()["env_name"] == "OBOT_LLM_KEY"
+    assert first.json()["key"].startswith("obk_llm_")
+    assert again.json()["key"] == first.json()["key"]  # returns the active key, no second one
+    got = await si.client.get(f"/rags/{rag.rag_id}/api-key", params={"kind": "llm"})
+    assert got.status_code == 200 and got.json()["key"] == first.json()["key"]
+
+
+async def test_llm_key_of_other_users_rag_is_404(app, db, client):
+    owner = await make_user(db)
+    rag = await _make_rag(db, owner.user_id)
+    await db.commit()
+    si = await sign_in(db, client, await make_user(db, login="bob"))
+    assert (await si.client.post(f"/rags/{rag.rag_id}/llm-key")).status_code == 404
+
+
+async def test_rotate_only_touches_its_own_kind(app, db, client):
+    user = await make_user(db)
+    rag = await _make_rag(db, user.user_id, embedding_mode="obot")
+    _, embed_raw = await keys.issue_key(db, rag.rag_id)
+    llm_key, llm_raw = await keys.issue_key(db, rag.rag_id, "llm")
+    await db.commit()
+    si = await sign_in(db, client, user)
+
+    r = await si.client.post(f"/rags/{rag.rag_id}/api-key/rotate", params={"kind": "llm"})
+    assert r.status_code == 200 and r.json()["revoked_key_prefix"] == llm_key.prefix
+    assert r.json()["key"].startswith("obk_llm_")
+    assert await keys.verify_key(db, llm_raw, "llm") is None
+    assert await keys.verify_key(db, embed_raw, "embed") is not None
+
+
+async def test_llm_key_survives_embedding_mode_change_and_fills_env_text(app, db, client):
+    user = await make_user(db)
+    rag = await _make_rag(db, user.user_id, embedding_mode="obot")
+    await keys.issue_key(db, rag.rag_id)
+    _, llm_raw = await keys.issue_key(db, rag.rag_id, "llm")
+    await db.commit()
+    si = await sign_in(db, client, user)
+
+    r = await si.client.put(
+        f"/rags/{rag.rag_id}/embedding",
+        json={"embedding_mode": "user", "provider": "openai", "model": "text-embedding-3-small"},
+    )
+    assert r.status_code == 200
+    assert await keys.verify_key(db, llm_raw, "llm") is not None
+    env_text = (await si.client.get(f"/rags/{rag.rag_id}/summary")).json()["env_text"]
+    assert f"OBOT_LLM_KEY={llm_raw}" in env_text
+
+
+async def test_embed_key_lookup_in_user_mode_is_still_404(app, db, client):
+    user = await make_user(db)
+    rag = await _make_rag(db, user.user_id, embedding_mode="user")
+    await keys.issue_key(db, rag.rag_id, "llm")
+    await db.commit()
+    si = await sign_in(db, client, user)
+    assert (await si.client.get(f"/rags/{rag.rag_id}/api-key")).status_code == 404
+    r = await si.client.post(f"/rags/{rag.rag_id}/api-key/rotate", params={"kind": "embed"})
+    assert r.status_code == 404
+
+
+async def test_unknown_key_kind_is_400(app, db, client):
+    user = await make_user(db)
+    rag = await _make_rag(db, user.user_id)
+    await db.commit()
+    si = await sign_in(db, client, user)
+    r = await si.client.get(f"/rags/{rag.rag_id}/api-key", params={"kind": "admin"})
+    assert r.status_code == 400
