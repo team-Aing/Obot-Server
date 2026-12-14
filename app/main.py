@@ -58,11 +58,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         )
     # documents a restart left half-parsed finish in the background (design: startup sweep)
     started = utcnow()
+    factory = get_sessionmaker()
     try:  # PR jobs a restart cut off; MySQL being down must not stop startup (/health says 503)
-        await pr_job.sweep_interrupted(get_sessionmaker())
+        await pr_job.sweep_interrupted(factory)
     except Exception:
         log.exception("startup sweep of interrupted PR jobs failed")
-    factory = get_sessionmaker()
     resume = asyncio.create_task(documents_service.resume_processing(factory, started))
     cleanup = asyncio.create_task(_cleanup_expired(factory))
     yield
