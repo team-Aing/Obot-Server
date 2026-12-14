@@ -179,7 +179,7 @@ async def test_busy_model_is_503(client, llm, key, monkeypatch):
     assert llm.calls == []
 
 
-@pytest.mark.parametrize("failure", ["status", "raw", "shape", "network"])
+@pytest.mark.parametrize("failure", ["status", "raw", "shape", "content", "network"])
 async def test_model_failure_is_502_after_one_attempt(client, llm, key, db, failure):
     if failure == "status":
         llm.status = 500
@@ -187,6 +187,8 @@ async def test_model_failure_is_502_after_one_attempt(client, llm, key, db, fail
         llm.raw = b"<html>oops</html>"
     elif failure == "shape":
         llm.raw = b'{"choices": []}'
+    elif failure == "content":
+        llm.raw = b'{"choices": [{"message": {"content": [1]}, "finish_reason": 3}]}'
     else:
         llm.raise_error = True
     res = await _post(client, key)

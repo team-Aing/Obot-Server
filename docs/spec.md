@@ -304,7 +304,7 @@ See §9 for the exact file set and rules.
 - Request: `model` must be `gemma-4-26b-a4b-it`; 1–50 `messages` (`system` / `user` / `assistant`, string content), at most 20,000 characters in total (about 11k tokens of Korean; the model context is 16k); `max_tokens` is capped at 1024 (default 1024); optional `temperature` 0–2 and `response_format` `{"type":"json_object"}`. Other fields are ignored; no streaming. Otherwise `400 VALIDATION_ERROR`.
 - OBot always turns thinking mode off and forwards with its own server key (`OBOT_LLM_SERVER_URL`, `OBOT_LLM_SERVER_KEY`). The reply has only `choices[].message.content`, `finish_reason`, and `usage`.
 - At most 2 requests at the model at once; queued over 10 s or `OBOT_LLM_SERVER_URL` unset → `503 LLM_UNAVAILABLE`; model failure or 60 s timeout (one attempt) → `502 LLM_ERROR`.
-- Usage per key per day as in F-15. Limits per RAG across its `llm` keys (`OBOT_LLM_RPM`, `OBOT_LLM_TOKENS_PER_DAY`; empty or 0 = off). The daily token limit is soft: requests already in flight may pass it.
+- Usage per key per day as in F-15. Limits per RAG across its `llm` keys (`OBOT_LLM_RPM`, `OBOT_LLM_TOKENS_PER_DAY`; empty or 0 = off). The daily token limit is soft: requests already in flight may pass it, and a request the client abandons mid-answer is not metered.
 
 ### F-16 Admin dashboard ✅
 - `GET /admin/stats?period=7d|30d|all` (default `30d`): users, rags, documents, bots, pull_requests created in the period, and embedding_tokens used in it. Unknown period → 400.

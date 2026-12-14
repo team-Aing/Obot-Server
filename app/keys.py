@@ -20,7 +20,15 @@ Kind = Literal["embed", "llm"]
 PREFIXES: dict[str, str] = {"embed": "obk_live_", "llm": "obk_llm_"}
 ENV_NAMES: dict[str, str] = {"embed": "OBOT_EMBED_KEY", "llm": "OBOT_LLM_KEY"}
 KEY_PREFIX, ENV_NAME = PREFIXES["embed"], ENV_NAMES["embed"]
-SHOWN_PREFIX_LEN = len(KEY_PREFIX) + 4  # e.g. obk_live_ab12 — safe to log
+SHOWN_EXTRA = 4  # characters after the kind prefix kept as the loggable prefix
+
+
+def shown_prefix(raw: str, kind: Kind) -> str:
+    """The safe-to-log start of a key, e.g. obk_live_ab12."""
+    return raw[: len(PREFIXES[kind]) + SHOWN_EXTRA]
+
+
+SHOWN_PREFIX_LEN = len(KEY_PREFIX) + SHOWN_EXTRA  # embed keys
 
 
 @lru_cache
@@ -59,7 +67,7 @@ async def issue_key(db: AsyncSession, rag_id: str, kind: Kind = "embed") -> tupl
         rag_id=rag_id,
         kind=kind,
         env_name=ENV_NAMES[kind],
-        prefix=raw[: len(PREFIXES[kind]) + 4],
+        prefix=shown_prefix(raw, kind),
         key_hash=_hash(raw),
         key_encrypted=_fernet().encrypt(raw.encode()).decode(),
         active_rag_id=rag_id,
@@ -72,7 +80,7 @@ async def issue_key(db: AsyncSession, rag_id: str, kind: Kind = "embed") -> tupl
 async def lock_rag(db: AsyncSession, rag: Rag) -> None:
     """Take the RAG row lock. Every key change on an existing RAG runs under it, so the plain key
     reads below (READ COMMITTED, app.db) see the latest committed state. The DB also enforces one
-    active key per RAG (uq_api_keys_active_rag_id): a missed lock fails loudly, not silently."""
+    active key per RAG and kind (uq_api_keys_active_rag_kind): a missed lock fails loudly."""
     try:
         await db.refresh(rag, with_for_update=True)
     except InvalidRequestError:  # the RAG was deleted since the caller loaded it

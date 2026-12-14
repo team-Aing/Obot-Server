@@ -9,7 +9,7 @@ from typing import Literal
 
 import httpx
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -134,18 +134,21 @@ def _answer(r: httpx.Response) -> tuple[ChatChoice, ChatUsage]:
     try:
         data = r.json()
         choice = data["choices"][0]
-        content = choice["message"]["content"] or ""
+        # shortcut: a reply without `usage` is metered as 0 tokens; llama-server and vLLM always
+        # send it, check again if the model server changes
         u = data.get("usage") or {}
         usage = ChatUsage(
             prompt_tokens=int(u.get("prompt_tokens", 0)),
             completion_tokens=int(u.get("completion_tokens", 0)),
             total_tokens=int(u.get("total_tokens", 0)),
         )
-    except (ValueError, KeyError, IndexError, TypeError):
+        answer = ChatChoice(
+            message=ChatAnswer(content=choice["message"]["content"] or ""),
+            finish_reason=choice.get("finish_reason"),
+        )
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError, ValidationError):
         raise ApiError(502, "LLM_ERROR", "OBot LLM 응답을 읽지 못했어요") from None
-    return ChatChoice(
-        message=ChatAnswer(content=content), finish_reason=choice.get("finish_reason")
-    ), usage
+    return answer, usage
 
 
 @router.post("/chat/completions", response_model=ChatRes, openapi_extra=metered.json_body(ChatReq))
