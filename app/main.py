@@ -54,8 +54,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     keys.check_master_key()
     if not get_settings().github_webhook_secret:
         log.warning(
-            "GITHUB_WEBHOOK_SECRET is not set — all incoming webhook requests will be accepted; "
-            "set this variable in production"
+            "GITHUB_WEBHOOK_SECRET is not set — every GitHub webhook will be rejected (401), so "
+            "PR status will not sync; set it to the GitHub App's webhook secret"
         )
     # documents a restart left half-parsed finish in the background (design: startup sweep)
     started = utcnow()

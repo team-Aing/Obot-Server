@@ -1,10 +1,9 @@
 """End to end over the API with fake GitHub / Claude / embedder: upload → target → PR →
 merge webhook → delete + add → update PR on a new branch → merge clears deleted_slugs."""
 
-import json
-
 from app.models import PullRequest, Rag, new_id
 from app.routers import webhook
+from tests.conftest import post_signed_webhook
 from tests.pipeline_fixtures import PIPELINE, REPO
 
 pytestmark = PIPELINE
@@ -19,15 +18,11 @@ async def _merge(client, branch, number):
         "repository": {"full_name": "acme/shop-api"},
         "pull_request": {"number": number, "merged": True, "head": {"ref": branch}},
     }
-    res = await client.post(
-        "/github/webhook",
-        content=json.dumps(payload),
-        headers={"X-GitHub-Event": "pull_request", "Content-Type": "application/json"},
-    )
+    res = await post_signed_webhook(client, payload)
     assert res.status_code == 204
 
 
-async def test_full_lifecycle(app, db, sessionmaker, user_client, gh, deps):
+async def test_full_lifecycle(app, db, sessionmaker, user_client, gh, deps, webhook_secret_env):
     app.dependency_overrides[webhook.get_db_factory] = lambda: sessionmaker
     c = user_client.client
     rag = Rag(

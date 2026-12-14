@@ -1,10 +1,10 @@
 """Bot CRUD endpoints (spec F-12, F-13; §7.3 #26 #27 #28 #30)."""
 
-from typing import Literal
+from typing import Annotated, Literal
 
 import httpx
 from fastapi import APIRouter, Depends, Response
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +19,8 @@ from app.models import Bot, Document, PullRequest, Rag, User, new_id
 from app.pipeline import bot_prompt
 from app.pipeline.claude_fill import LlmError
 from app.schemas import UtcDatetime
+from app.slugs import SLUG_MAX, SLUG_RE
+from app.templating import KEY_LIKE
 
 router = APIRouter(
     tags=["bots"],
@@ -38,8 +40,20 @@ async def _rag_docs(db: AsyncSession, rag: Rag, doc_ids: list[str]) -> list[Docu
     return [found[d] for d in doc_ids]
 
 
-Tone = Literal["friendly", "polite", "concise"]  # F-11
 MAX_PROMPT_CHARS = 10_000  # user-edited prompts; Claude drafts stop at bot_prompt.MAX_CHARS
+
+
+def _no_secret(v: str) -> str:
+    if KEY_LIKE.search(v):  # the prompt is committed to the user's repo (§9)
+        raise ValueError("system_prompt에 API 키처럼 보이는 값이 있어요")
+    return v
+
+
+# Checked on input, not first at PR time: these values become repo paths and bot.md front matter
+Tone = Literal["friendly", "polite", "concise"]  # F-11
+Language = Annotated[str, Field(pattern=r"^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$", max_length=32)]
+BotSlug = Annotated[str, Field(pattern=f"^{SLUG_RE.pattern}$", max_length=SLUG_MAX)]
+Prompt = Annotated[str, Field(max_length=MAX_PROMPT_CHARS), AfterValidator(_no_secret)]
 
 
 class PromptDraftReq(BaseModel):
@@ -48,7 +62,7 @@ class PromptDraftReq(BaseModel):
     doc_ids: list[str] = Field(max_length=50)
     role: str = Field(default="", max_length=1000)
     tone: Tone = "friendly"
-    language: str = Field(default="ko", min_length=2, max_length=32)
+    language: Language = "ko"
 
 
 class PromptDraftRes(BaseModel):
@@ -88,13 +102,13 @@ async def draft_prompt(
 
 class BotCreateReq(BaseModel):
     name: str = Field(min_length=1, max_length=100)
-    slug: str = Field(min_length=1, max_length=100)
+    slug: BotSlug
     rag_id: str
     doc_ids: list[str]
     role: str | None = Field(default=None, max_length=1000)
     tone: Tone | None = None
-    language: str | None = Field(default=None, max_length=32)
-    system_prompt: str = Field(default="", max_length=MAX_PROMPT_CHARS)
+    language: Language | None = None
+    system_prompt: Prompt = ""
 
 
 class BotCreateRes(BaseModel):
@@ -282,8 +296,8 @@ class BotPatchReq(BaseModel):
     doc_ids: list[str] | None = Field(default=None, min_length=1, max_length=50)
     role: str | None = Field(default=None, max_length=1000)
     tone: Tone | None = None
-    language: str | None = Field(default=None, max_length=32)
-    system_prompt: str | None = Field(default=None, max_length=MAX_PROMPT_CHARS)
+    language: Language | None = None
+    system_prompt: Prompt | None = None
 
     @model_validator(mode="after")
     def _required_stay_set(self):
@@ -328,6 +342,7 @@ async def delete_bot(
     db: AsyncSession = Depends(get_session),
 ) -> Response:
     bot = await get_owned_bot(db, bot_id, user)
+    await lock_for_write(db, await db.get(Rag, bot.rag_id))  # 409 while a PR job ships it
     await db.delete(bot)
     await db.commit()
     return Response(status_code=204)

@@ -23,12 +23,23 @@ def get_db_factory() -> async_sessionmaker[AsyncSession]:
 
 def _verify_signature(body: bytes, signature: str | None) -> bool:
     secret = get_settings().github_webhook_secret
-    if not secret:
-        return True
-    if not signature:
+    if not secret or not signature:  # fail closed: an unsigned event could fake a merge (§10)
         return False
     expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected, signature)
+
+
+MAX_BODY = 25 * 1024 * 1024  # GitHub caps webhook payloads at 25 MB
+
+
+async def _read_capped(request: Request) -> bytes:
+    """The whole body is needed for the HMAC, but an unsigned client must not fill memory."""
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_BODY:
+            raise ApiError(413, "FILE_TOO_LARGE", "웹훅 본문이 너무 커요")
+    return bytes(body)
 
 
 @router.post("/github/webhook", status_code=204)
@@ -39,10 +50,13 @@ async def github_webhook(
     x_github_event: str | None = Header(None),
     db_factory: async_sessionmaker[AsyncSession] = Depends(get_db_factory),
 ) -> Response:
-    body = await request.body()
+    body = await _read_capped(request)
     if not _verify_signature(body, x_hub_signature_256):
         raise ApiError(401, "UNAUTHORIZED", "서명이 맞지 않아요")
-    payload = json.loads(body)
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        raise ApiError(400, "VALIDATION_ERROR", "웹훅 본문이 JSON이 아니에요") from None
     if x_github_event == "pull_request":
         background_tasks.add_task(_on_pull_request, payload, db_factory)
     elif x_github_event in ("installation", "installation_repositories"):

@@ -6,6 +6,7 @@ from sqlalchemy import select
 from app.models import Bot, Document, PullRequest, Rag, new_id
 from app.pipeline import job
 from app.pipeline.claude_fill import LlmError
+from tests.conftest import post_signed_webhook
 from tests.pipeline_fixtures import PIPELINE, FakeDeps, add_bot, add_doc, make_rag
 
 pytestmark = PIPELINE
@@ -236,10 +237,11 @@ async def test_sweep_marks_interrupted(db, sessionmaker, user_client, number):
         assert (pr.status, rag.status) == ("open", "draft")
 
 
-async def test_merge_webhook_during_push_wins(app, db, sessionmaker, user_client):
+async def test_merge_webhook_during_push_wins(
+    app, db, sessionmaker, user_client, webhook_secret_env
+):
     """The user merges on GitHub while an update is being pushed: the merge must not be lost,
     and the job must not flip the PR back to open."""
-    import json
 
     from app.routers import webhook
 
@@ -259,11 +261,7 @@ async def test_merge_webhook_during_push_wins(app, db, sessionmaker, user_client
             "repository": {"full_name": "acme/shop-api"},
             "pull_request": {"number": 7, "merged": True, "head": {"ref": branch}},
         }
-        res = await user_client.client.post(
-            "/github/webhook",
-            content=json.dumps(payload),
-            headers={"X-GitHub-Event": "pull_request", "Content-Type": "application/json"},
-        )
+        res = await post_signed_webhook(user_client.client, payload)
         assert res.status_code == 204
         return await real_commit(branch, base, fs, message)
 

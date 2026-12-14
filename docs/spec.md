@@ -109,7 +109,7 @@ Core principles:
   - Nothing else. The server must only ever push to branches starting with `obot/` and must never push to the base branch. Wider permissions may be added later.
 - **Session:** server-side session (stored in MySQL or Redis), delivered as an HttpOnly, Secure, `SameSite=Lax` cookie. `state` param required on OAuth.
 - **Same-site deployment:** serve OBot Web and this API under the same site (e.g. `obot.example.com` + `/api` via reverse proxy) so the cookie works without `SameSite=None`.
-- **CSRF:** every state-changing request (POST/PUT/PATCH/DELETE) must carry the header `X-OBot-CSRF` matching a token returned by `GET /users/me` (double-submit). Webhook and embedding endpoints are exempt (they use signatures/keys).
+- **CSRF:** every state-changing request (POST/PUT/PATCH/DELETE) must carry the header `X-OBot-CSRF` matching a token returned by `GET /users/me` (double-submit). Webhook, embedding, and LLM endpoints are exempt (they use signatures/keys).
 - **First login:** create the account, set `is_new=true`, redirect to `/welcome`. Returning users → `/`.
 - **DataGSM login (MVP):** "Continue with DataGSM" is a second sign-in method (OAuth2 `code` + `state`, same flow as GitHub). DataGSM client id/secret and endpoint URLs come from server env (`DATAGSM_CLIENT_ID`, `DATAGSM_CLIENT_SECRET`, `DATAGSM_AUTH_URL`, `DATAGSM_TOKEN_URL`, `DATAGSM_USERINFO_URL`). Exact DataGSM endpoints and profile fields: check DataGSM's docs before implementing.
 - **Account identities:** one OBot account can hold a GitHub identity, a DataGSM identity, or both.
@@ -280,6 +280,7 @@ Static content served by the web client. Server: no work beyond auth endpoints.
 - `POST /bots/prompt-draft`: Claude Sonnet turns the inputs into a system prompt (~10 s). "Regenerate" calls the same endpoint. Claude sees the bot inputs plus the chosen documents' names and field names, never their records. `doc_ids` outside the RAG → 400; unknown tone → 400; one draft in flight per user (else 429); Anthropic failure after one retry → 502 `LLM_ERROR`. The draft is capped at 4000 characters.
 - `POST /bots` saves the bot with `status: draft`. Saved bots are included in the linked RAG's **next** PR.
 - `doc_ids` must belong to `rag_id` → else 400.
+- Bot values are checked on input (create, edit, draft), not first at PR time: `slug` matches `[a-z0-9]+(-[a-z0-9]+)*` (it becomes `obot_rag/bots/{slug}.md`), `language` is a language tag like `ko` or `en-US` (it goes into the front matter), and a `system_prompt` that looks like an API key is rejected (it is committed to the repo). Otherwise 400. `DELETE /bots/{id}` → 409 while the RAG's PR is `creating`.
 
 ### F-13 Bot list & edit ✅ (delete ❌)
 - `GET /bots`: per bot — RAG name, document names, endpoint `/obot/bots/{slug}/chat`, status, `pr_number`, plus `pending_count` (bots not yet sent to the repo).
@@ -635,7 +636,7 @@ Both login endpoints accept an optional `next` query param (a relative path only
 
 #### GitHub App
 
-**`POST /github/webhook`** — GitHub App webhook. Verify `X-Hub-Signature-256` with `GITHUB_WEBHOOK_SECRET` (constant-time); invalid → 401. Handle `pull_request` (closed/merged → §5.2), `installation` and `installation_repositories` (refresh the cached installation list). Idempotent by `X-GitHub-Delivery` id. Respond `204` quickly and process asynchronously.
+**`POST /github/webhook`** — GitHub App webhook. Verify `X-Hub-Signature-256` with `GITHUB_WEBHOOK_SECRET` (constant-time); invalid, missing, or no secret configured → 401 (fail closed). Body over 25 MB → 413; signed non-JSON → 400. Handle `pull_request` (closed/merged → §5.2), `installation` and `installation_repositories` (refresh the cached installation list). Idempotent by `X-GitHub-Delivery` id. Respond `204` quickly and process asynchronously.
 
 **`GET /github/app/setup?installation_id&setup_action`** — the App's "Setup URL" after install/update. Refresh the user's installations via `GET /user/installations`, then `302` back to the wizard (`next` or `/`).
 
