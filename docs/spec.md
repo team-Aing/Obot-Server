@@ -276,7 +276,7 @@ Static content served by the web client. Server: no work beyond auth endpoints.
 - If the user has no RAG, client shows "create RAG" — server returns empty lists normally.
 
 ### F-12 Bot builder ② — prompt draft & save ✅
-- `POST /bots/prompt-draft`: Claude Sonnet turns the inputs into a system prompt (~10 s). "Regenerate" calls the same endpoint.
+- `POST /bots/prompt-draft`: Claude Sonnet turns the inputs into a system prompt (~10 s). "Regenerate" calls the same endpoint. Claude sees the bot inputs plus the chosen documents' names and field names, never their records. `doc_ids` outside the RAG → 400; unknown tone → 400; one draft in flight per user (else 429); Anthropic failure after one retry → 502 `LLM_ERROR`. The draft is capped at 4000 characters.
 - `POST /bots` saves the bot with `status: draft`. Saved bots are included in the linked RAG's **next** PR.
 - `doc_ids` must belong to `rag_id` → else 400.
 

@@ -57,14 +57,14 @@ def sample_records(records: list[dict]) -> list[dict]:
     return [{k: _cut(v) for k, v in r.items()} for r in picked]
 
 
-def _data(value) -> str:
+def as_data(value) -> str:
     """JSON with `<` escaped, so user data can never close a <samples>-style delimiter."""
     return json.dumps(value, ensure_ascii=False).replace("<", "\\u003c")
 
 
 def _user_message(doc_name: str, filename: str, schema: DocSchema, records: list[dict]) -> str:
-    samples = "\n".join(_data(r) for r in sample_records(records))
-    doc = _data({"name": doc_name, "filename": filename})
+    samples = "\n".join(as_data(r) for r in sample_records(records))
+    doc = as_data({"name": doc_name, "filename": filename})
     return (
         f"<document>{doc}</document>\n"
         f"<schema>{schema.model_dump_json()}</schema>\n"
@@ -73,25 +73,47 @@ def _user_message(doc_name: str, filename: str, schema: DocSchema, records: list
     )
 
 
-async def _call(client: httpx.AsyncClient, messages: list[dict]) -> dict:
+async def post_messages(
+    client: httpx.AsyncClient,
+    body: dict,
+    *,
+    label: str,
+    http_timeout: float = 120,
+    retries: int = retry.RETRIES,
+) -> dict:
+    """One Messages API call with OBot's key; `body` gets the configured model if it has none."""
     cfg = get_settings()
+    if not cfg.anthropic_api_key:
+        raise LlmError("서버에 Claude 키가 설정되지 않았어요")
+    headers = {"x-api-key": cfg.anthropic_api_key, "anthropic-version": API_VERSION}
+    r = await retry.send(
+        lambda: client.post(
+            API_URL,
+            json={"model": cfg.obot_fill_model} | body,
+            headers=headers,
+            timeout=http_timeout,
+        ),
+        label=label,
+        retry_on=retry.TRANSIENT | {529},  # 529: Anthropic overloaded
+        retries=retries,
+    )
+    if r is None:
+        raise LlmError("Claude 호출에 실패했어요. 잠시 뒤 다시 시도해 주세요")
+    try:
+        return r.json()
+    except ValueError:
+        raise LlmError("Claude 응답을 읽지 못했어요") from None
+
+
+async def _call(client: httpx.AsyncClient, messages: list[dict]) -> dict:
     body = {
-        "model": cfg.obot_fill_model,
         "max_tokens": MAX_TOKENS,
         "system": SYSTEM,
         "messages": messages,
         "tools": [{"name": TOOL, "description": "Template slots", "input_schema": _tool_schema()}],
         "tool_choice": {"type": "tool", "name": TOOL},
     }
-    headers = {"x-api-key": cfg.anthropic_api_key, "anthropic-version": API_VERSION}
-    r = await retry.send(
-        lambda: client.post(API_URL, json=body, headers=headers, timeout=120),
-        label="claude fill",
-        retry_on=retry.TRANSIENT | {529},  # 529: Anthropic overloaded
-    )
-    if r is None:
-        raise LlmError("Claude 호출에 실패했어요. 잠시 뒤 다시 시도해 주세요")
-    return r.json()
+    return await post_messages(client, body, label="claude fill")
 
 
 def _tool_input(response: dict) -> dict:
@@ -108,8 +130,6 @@ async def fill(
     records: list[dict],
     client: httpx.AsyncClient,
 ) -> DocSlots:
-    if not get_settings().anthropic_api_key:
-        raise LlmError("서버에 Claude 키가 설정되지 않았어요")
     messages = [{"role": "user", "content": _user_message(doc_name, filename, schema, records)}]
     for _ in range(VALIDATION_RETRIES + 1):
         raw = _tool_input(await _call(client, messages))
