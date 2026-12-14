@@ -307,7 +307,9 @@ async def patch_bot(
     bot = await get_owned_bot(db, bot_id, user)
     rag = await db.get(Rag, bot.rag_id)
     await lock_for_write(db, rag)  # 409 while a PR job is reading this RAG's bots
-    changes = req.model_dump(exclude_unset=True)
+    await db.refresh(bot)  # a job may have shipped it (draft → pr_open) before we got the lock
+    sent = req.model_dump(exclude_unset=True)
+    changes = {f: v for f, v in sent.items() if getattr(bot, f) != v}  # re-saves mark nothing
     if "doc_ids" in changes:
         await _rag_docs(db, rag, changes["doc_ids"])
     for field, value in changes.items():

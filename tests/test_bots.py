@@ -3,6 +3,7 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Bot, Document, PullRequest, Rag, new_id
+from app.routers import bots as bots_api
 from tests.conftest import make_user, sign_in
 
 # ── helpers ────────────────────────────────────────────────────────────────────
@@ -416,3 +417,26 @@ async def test_create_bot_rejects_unknown_tone(app, db, client):
     si = await sign_in(db, client, user)
     body = {"name": "b", "slug": "b", "rag_id": rag.rag_id, "doc_ids": [doc.doc_id], "tone": "x"}
     assert (await si.client.post("/bots", json=body)).status_code == 400
+
+
+async def test_patch_bot_with_same_values_stays_merged(app, db, client):
+    si, _, _, bot = await _bot_setup(db, client)
+    r = await si.client.patch(f"/bots/{bot.bot_id}", json={"name": "쇼핑 도우미"})
+    assert r.status_code == 200 and r.json()["status"] == "merged"
+
+
+async def test_patch_reads_the_bot_status_after_taking_the_lock(
+    app, db, client, sessionmaker, monkeypatch
+):
+    si, _, _, bot = await _bot_setup(db, client, status="draft")
+    real_lock = bots_api.lock_for_write
+
+    async def job_ships_it_first(session, rag):  # the PR job commits pr_open while we wait
+        async with sessionmaker() as job:
+            (await job.get(Bot, bot.bot_id)).status = "pr_open"
+            await job.commit()
+        return await real_lock(session, rag)
+
+    monkeypatch.setattr(bots_api, "lock_for_write", job_ships_it_first)
+    r = await si.client.patch(f"/bots/{bot.bot_id}", json={"name": "새 이름"})
+    assert r.json()["status"] == "modified"

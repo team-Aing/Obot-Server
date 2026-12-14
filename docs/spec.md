@@ -589,7 +589,7 @@ Both login endpoints accept an optional `next` query param (a relative path only
 {"bot_id":"bot_5","name":"쇼핑 도우미","slug":"shopping","rag_id":"rag_8f2k","doc_ids":["doc_1","doc_2"],"role":"...","tone":"friendly","language":"ko","system_prompt":"...","status":"modified","updated_at":"..."}
 ```
 
-**`PATCH /bots/{bot_id}`** — partial update; `200` returns the bot detail; sets `status: modified`.
+**`PATCH /bots/{bot_id}`** — partial update; `200` returns the bot detail; sets `status: modified` when a value changes (a `draft` bot stays `draft`).
 
 **`DELETE /bots/{bot_id}`** ❌ → `204`.
 
