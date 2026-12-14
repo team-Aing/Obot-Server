@@ -23,9 +23,11 @@ class FakeClaude:
         self.status = 200
         self.calls: list[dict] = []
         self.gate: asyncio.Event | None = None
+        self.started = asyncio.Event()
 
     async def handler(self, request: httpx.Request) -> httpx.Response:
         self.calls.append(json.loads(request.content))
+        self.started.set()
         if self.gate:
             await self.gate.wait()
         if self.status != 200:
@@ -150,8 +152,7 @@ async def test_one_draft_in_flight_per_user(db, user_client, claude):
     rag, doc = await _rag_with_doc(db, user_client.user.user_id)
     claude.gate = asyncio.Event()
     first = asyncio.create_task(user_client.client.post(URL, json=_body(rag, doc)))
-    while not claude.calls:
-        await asyncio.sleep(0)
+    await claude.started.wait()
     second = await user_client.client.post(URL, json=_body(rag, doc))
     assert second.status_code == 429
     claude.gate.set()
