@@ -1,5 +1,8 @@
 """Bot CRUD endpoints (spec F-12, F-13; §7.3 #26 #27 #28 #30)."""
 
+from typing import Literal
+
+import httpx
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -7,10 +10,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import keys
-from app.auth import current_user, get_owned_bot, require_csrf
+from app.auth import current_user, get_owned_bot, get_owned_rag, require_csrf
 from app.db import get_session
 from app.errors import ApiError, ErrorRes
+from app.http import shared_http
 from app.models import Bot, Document, PullRequest, Rag, User, new_id
+from app.pipeline import bot_prompt
+from app.pipeline.claude_fill import LlmError
 from app.schemas import UtcDatetime
 
 router = APIRouter(
@@ -18,6 +24,61 @@ router = APIRouter(
     dependencies=[Depends(require_csrf)],
     responses={401: {"model": ErrorRes}, 404: {"model": ErrorRes}},
 )
+
+
+async def _rag_docs(db: AsyncSession, rag: Rag, doc_ids: list[str]) -> list[Document]:
+    """The documents of `doc_ids`, in request order; any not in `rag` → 400 (F-12)."""
+    if not doc_ids:
+        return []
+    q = select(Document).where(Document.doc_id.in_(doc_ids), Document.rag_id == rag.rag_id)
+    found = {d.doc_id: d for d in (await db.execute(q)).scalars()}
+    if any(d not in found for d in doc_ids):
+        raise ApiError(400, "VALIDATION_ERROR", "일부 문서 ID가 이 RAG에 속하지 않아요")
+    return [found[d] for d in doc_ids]
+
+
+class PromptDraftReq(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    rag_id: str
+    doc_ids: list[str] = Field(max_length=50)
+    role: str = Field(default="", max_length=1000)
+    tone: Literal["friendly", "polite", "concise"] = "friendly"
+    language: str = Field(default="ko", min_length=2, max_length=32)
+
+
+class PromptDraftRes(BaseModel):
+    system_prompt: str
+
+
+# shortcut: per-process set (one worker, F-17); one draft in flight per user bounds Claude spend
+_drafting: set[str] = set()
+
+
+@router.post(
+    "/bots/prompt-draft",
+    response_model=PromptDraftRes,
+    summary="Draft a bot system prompt with Claude",
+    responses={400: {"model": ErrorRes}, 429: {"model": ErrorRes}, 502: {"model": ErrorRes}},
+)
+async def draft_prompt(
+    req: PromptDraftReq,
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_session),
+    client: httpx.AsyncClient = Depends(shared_http),
+) -> PromptDraftRes:
+    rag = await get_owned_rag(db, req.rag_id, user)
+    docs = [(d.name, d.fields or []) for d in await _rag_docs(db, rag, req.doc_ids)]
+    await db.commit()  # give the connection back while Claude writes
+    if user.user_id in _drafting:
+        raise ApiError(429, "RATE_LIMITED", "이미 초안을 만들고 있어요. 잠시만 기다려 주세요")
+    _drafting.add(user.user_id)
+    try:
+        text = await bot_prompt.draft(req.name, req.role, req.tone, req.language, docs, client)
+    except LlmError as e:
+        raise ApiError(502, "LLM_ERROR", str(e)) from None
+    finally:
+        _drafting.discard(user.user_id)
+    return PromptDraftRes(system_prompt=text)
 
 
 class BotCreateReq(BaseModel):
@@ -50,24 +111,9 @@ async def create_bot(
     user: User = Depends(current_user),
     db: AsyncSession = Depends(get_session),
 ) -> BotCreateRes:
-    rag = await db.get(Rag, req.rag_id)
-    if rag is None or rag.user_id != user.user_id:
-        raise ApiError(404, "NOT_FOUND", "RAG를 찾을 수 없어요")
-
+    rag = await get_owned_rag(db, req.rag_id, user)
     await keys.lock_rag(db, rag)
-
-    # validate doc_ids belong to this RAG
-    if req.doc_ids:
-        docs_result = await db.execute(
-            select(Document.doc_id).where(
-                Document.doc_id.in_(req.doc_ids),
-                Document.rag_id == rag.rag_id,
-            )
-        )
-        found_ids = set(docs_result.scalars().all())
-        missing = [d for d in req.doc_ids if d not in found_ids]
-        if missing:
-            raise ApiError(400, "VALIDATION_ERROR", "일부 문서 ID가 이 RAG에 속하지 않아요")
+    await _rag_docs(db, rag, req.doc_ids)
 
     bot = Bot(
         bot_id=new_id("bot_"),
