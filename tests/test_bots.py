@@ -440,3 +440,37 @@ async def test_patch_reads_the_bot_status_after_taking_the_lock(
     monkeypatch.setattr(bots_api, "lock_for_write", job_ships_it_first)
     r = await si.client.patch(f"/bots/{bot.bot_id}", json={"name": "새 이름"})
     assert r.json()["status"] == "modified"
+
+
+async def test_bot_values_that_would_break_the_pr_are_rejected_on_input(app, db, client):
+    """Slug becomes a repo path, language goes into bot.md front matter, the prompt is committed:
+    bad values are 400 at create/edit time, not a failed PR job later."""
+    si, rag, doc, bot = await _bot_setup(db, client)
+    base = {"name": "b", "slug": "ok", "rag_id": rag.rag_id, "doc_ids": [doc.doc_id]}
+    for bad in (
+        {"slug": "../../app/main"},
+        {"slug": "Shop"},
+        {"language": "ko\n---\nslug: x"},
+        {"system_prompt": "키는 sk-ant-api03-abcdefghijklmnop 야"},
+    ):
+        assert (await si.client.post("/bots", json=base | bad)).status_code == 400, bad
+    for bad in ({"language": "ko\nx"}, {"system_prompt": "obk_live_abcdef"}):
+        r = await si.client.patch(f"/bots/{bot.bot_id}", json=bad)
+        assert r.status_code == 400, bad
+    ok = await si.client.post("/bots", json=base | {"language": "en-US"})
+    assert ok.status_code == 201
+
+
+async def test_delete_bot_while_pr_is_creating_is_409(app, db, client):
+    si, rag, _, bot = await _bot_setup(db, client)
+    await _make_pr(db, rag.rag_id, status="creating", number=None)
+    await db.commit()
+    assert (await si.client.delete(f"/bots/{bot.bot_id}")).status_code == 409
+    assert await db.get(Bot, bot.bot_id) is not None
+
+
+async def test_ordinary_words_are_not_mistaken_for_keys(app, db, client):
+    si, _, _, bot = await _bot_setup(db, client)
+    for prompt in ("risk-assessment 결과를 알려줘", "desk-reservation 문의", "task_management"):
+        r = await si.client.patch(f"/bots/{bot.bot_id}", json={"system_prompt": prompt})
+        assert r.status_code == 200, prompt

@@ -165,8 +165,9 @@ async def test_webhook_missing_signature(webhook_client):
     assert r.status_code == 401
 
 
-async def test_webhook_no_secret_accepts_any(app, sessionmaker, monkeypatch):
-    """When GITHUB_WEBHOOK_SECRET is not set, skip signature check."""
+async def test_webhook_no_secret_rejects_all(app, sessionmaker, monkeypatch):
+    """Without GITHUB_WEBHOOK_SECRET nothing can be verified, so nothing is accepted (fail closed):
+    an unsigned `closed`/`merged` event would otherwise rewrite PR, RAG, and bot statuses."""
     monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "")
     get_settings.cache_clear()
 
@@ -181,7 +182,7 @@ async def test_webhook_no_secret_accepts_any(app, sessionmaker, monkeypatch):
             json={"action": "ping"},
             headers={"X-GitHub-Event": "ping"},
         )
-    assert r.status_code == 204
+    assert r.status_code == 401
 
 
 async def test_webhook_valid_signature_returns_204(webhook_client):
@@ -494,3 +495,26 @@ async def test_pr_merged_keeps_bot_edited_after_push_modified(webhook_client, db
     assert (await _post_webhook(webhook_client, payload, event="pull_request")).status_code == 204
     await db.refresh(bot)
     assert bot.status == "modified"
+
+
+async def test_webhook_signed_non_json_is_400(webhook_client):
+    body = b"not json"
+    r = await webhook_client.post(
+        "/github/webhook",
+        content=body,
+        headers={"X-GitHub-Event": "pull_request", "X-Hub-Signature-256": _sign(body)},
+    )
+    assert r.status_code == 400
+
+
+async def test_webhook_body_is_capped_before_the_signature_check(webhook_client, monkeypatch):
+    from app.routers import webhook as webhook_api
+
+    monkeypatch.setattr(webhook_api, "MAX_BODY", 100)
+    body = b"x" * 101
+    r = await webhook_client.post(
+        "/github/webhook",
+        content=body,
+        headers={"X-GitHub-Event": "pull_request", "X-Hub-Signature-256": _sign(body)},
+    )
+    assert r.status_code == 413

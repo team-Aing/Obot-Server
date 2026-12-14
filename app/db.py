@@ -22,7 +22,8 @@ def make_engine(url: str) -> AsyncEngine:
     # READ COMMITTED: a plain read after taking a row lock sees rows committed meanwhile, and no
     # gap locks (which deadlock "check then insert" under REPEATABLE READ). Spec §3.
     opts = {"isolation_level": "READ COMMITTED"} if url.startswith("mysql") else {}
-    return create_async_engine(url, pool_pre_ping=True, **opts)
+    # recycle: drop connections before MySQL's wait_timeout or a proxy silently closes them
+    return create_async_engine(url, pool_pre_ping=True, pool_recycle=1800, **opts)
 
 
 @lru_cache

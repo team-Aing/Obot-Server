@@ -26,7 +26,8 @@ _spec.loader.exec_module(chunker)
 Strategy = Literal["record", "record_split", "field_group"]
 
 KEY_LIKE = re.compile(
-    r"sk-[A-Za-z0-9_\-]{8,}|obk_\w+|gh[pos]_\w+|github_pat_\w+|AKIA[0-9A-Z]{16}"
+    # the look-behind keeps words like "risk-assessment" or "task_x" from matching a prefix
+    r"(?<![A-Za-z0-9_\-])(?:sk-[A-Za-z0-9_\-]{8,}|obk_\w+|gh[pos]_\w+|github_pat_\w+|AKIA[0-9A-Z]{16})"
     r"|(?=[A-Za-z0-9_\-]*[A-Za-z])(?=[A-Za-z0-9_\-]*\d)[A-Za-z0-9_\-]{32,}"
 )
 _JINJA = ("{{", "{%", "{#")

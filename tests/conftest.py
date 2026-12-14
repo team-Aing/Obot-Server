@@ -109,3 +109,28 @@ async def user_client(db: AsyncSession, client: httpx.AsyncClient) -> SignedIn:
 @pytest.fixture
 async def admin_client(db: AsyncSession, client: httpx.AsyncClient) -> SignedIn:
     return await sign_in(db, client, await make_user(db, login="root", role="admin"))
+
+
+WEBHOOK_TEST_SECRET = "test_webhook_secret"  # noqa: S105  never a real secret
+
+
+def post_signed_webhook(client: httpx.AsyncClient, payload: dict, event: str = "pull_request"):
+    """POST a GitHub webhook signed with WEBHOOK_TEST_SECRET (set it with `webhook_secret_env`)."""
+    import hashlib
+    import hmac
+    import json
+
+    body = json.dumps(payload).encode()
+    sig = "sha256=" + hmac.new(WEBHOOK_TEST_SECRET.encode(), body, hashlib.sha256).hexdigest()
+    headers = {"X-GitHub-Event": event, "Content-Type": "application/json"}
+    return client.post(
+        "/github/webhook", content=body, headers=headers | {"X-Hub-Signature-256": sig}
+    )
+
+
+@pytest.fixture
+def webhook_secret_env(monkeypatch):
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", WEBHOOK_TEST_SECRET)
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
