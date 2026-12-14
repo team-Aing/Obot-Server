@@ -472,3 +472,25 @@ async def test_pr_webhook_ignores_fork_and_other_numbers(webhook_client, db):
     await db.refresh(pr)
     await db.refresh(creating)
     assert (pr.status, creating.status) == ("open", "creating")
+
+
+async def test_pr_merged_keeps_bot_edited_after_push_modified(webhook_client, db):
+    """A bot edited while its PR was open did not ship the edit: it stays modified."""
+    user = await make_user(db)
+    rag = await _make_rag(db, user.user_id)
+    bot = await _make_bot(db, rag.rag_id, user.user_id)
+    bot.status = "modified"
+    await _make_pr(db, rag.rag_id, bot_ids=[bot.bot_id])
+    await db.commit()
+    payload = {
+        "action": "closed",
+        "pull_request": {
+            "number": 1,
+            "head": {"ref": "obot/shop"},
+            "base": {"repo": {"full_name": "acme/shop"}},
+            "merged": True,
+        },
+    }
+    assert (await _post_webhook(webhook_client, payload, event="pull_request")).status_code == 204
+    await db.refresh(bot)
+    assert bot.status == "modified"
