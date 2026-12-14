@@ -14,6 +14,7 @@ from app.http import shared_http
 from app.models import Rag, UsageRecord, new_id
 from app.pipeline import embed
 from app.routers import embed as embed_api
+from app.routers import metered
 from tests.conftest import make_user
 
 URL = "/embed/v1/embeddings"
@@ -42,7 +43,7 @@ def embedder(app, monkeypatch):
     fake = FakeEmbedder()
     client = httpx.AsyncClient(transport=httpx.MockTransport(fake.handler))
     app.dependency_overrides[shared_http] = lambda: client
-    embed_api._recent.clear()
+    metered._recent.clear()
     embed_api._rag_turns.clear()
     yield fake
     get_settings.cache_clear()
@@ -200,7 +201,7 @@ async def test_non_json_reply_is_502(client, embedder, key, app):
 def test_mysql_usage_upsert_adds_to_the_existing_row():
     from sqlalchemy.dialects import mysql
 
-    sql = str(embed_api.usage_upsert("mysql", "key_1", 7).compile(dialect=mysql.dialect()))
+    sql = str(metered.usage_upsert("mysql", "key_1", 7).compile(dialect=mysql.dialect()))
     assert "ON DUPLICATE KEY UPDATE" in sql
     assert "requests = (usage_records.requests + " in sql
     assert "tokens = (usage_records.tokens + " in sql

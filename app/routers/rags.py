@@ -15,7 +15,7 @@ from app.db import get_session
 from app.documents.service import lock_for_write
 from app.errors import ApiError, ErrorRes
 from app.github_port import GitHubPort, get_github
-from app.models import Bot, Document, PullRequest, Rag, User, new_id
+from app.models import ApiKey, Bot, Document, PullRequest, Rag, User, new_id
 from app.schemas import UtcDatetime
 from app.slugs import rename_clashing, slugify, truncate
 
@@ -499,7 +499,8 @@ class SummaryRes(BaseModel):
     env_text: str
 
 
-_TAIL = "\nANTHROPIC_API_KEY=\nOPENAI_API_KEY=\nOBOT_LLM_KEY="
+def _llm_tail(llm_key: str) -> str:
+    return f"\nANTHROPIC_API_KEY=\nOPENAI_API_KEY=\n{keys.ENV_NAMES['llm']}={llm_key}"
 
 
 @router.get(
@@ -515,13 +516,15 @@ async def get_rag_summary(
 ) -> SummaryRes:
     rag = await get_owned_rag(db, rag_id, user)
     docs = list((await db.execute(select(Document).where(Document.rag_id == rag_id))).scalars())
+    llm = await keys.active_key(db, rag_id, "llm")
+    tail = _llm_tail(keys.decrypt(llm) if llm else "")
     if rag.embedding_mode == "obot":
         active = await keys.active_key(db, rag_id)
         key_val = keys.decrypt(active) if active else ""
-        env_text = f"{keys.ENV_NAME}={key_val}" + _TAIL
+        env_text = f"{keys.ENV_NAME}={key_val}" + tail
     else:
         model = rag.embedding_model or ""
-        env_text = f"EMBED_BASE_URL=\nEMBED_API_KEY=\nEMBED_MODEL={model}" + _TAIL
+        env_text = f"EMBED_BASE_URL=\nEMBED_API_KEY=\nEMBED_MODEL={model}" + tail
     return SummaryRes(
         name=rag.name,
         documents=[SummaryDoc(name=d.name, filename=d.filename, records=d.records) for d in docs],
@@ -572,28 +575,52 @@ class ApiKeyRes(BaseModel):
     created_at: UtcDatetime
 
 
+def _key_kind_allowed(rag: Rag, kind: keys.Kind) -> None:
+    """The embed key exists only in `obot` embedding mode; the LLM key in either mode (F-10)."""
+    if kind == "embed" and rag.embedding_mode != "obot":
+        raise ApiError(404, "NOT_FOUND", "OBot 임베딩 모드에서만 임베딩 키를 쓸 수 있어요")
+
+
+def _key_res(key: ApiKey) -> ApiKeyRes:
+    return ApiKeyRes(env_name=key.env_name, key=keys.decrypt(key), created_at=key.created_at)
+
+
 @router.get(
     "/rags/{rag_id}/api-key",
     response_model=ApiKeyRes,
-    summary="Return the active OBot embed key (obot mode only)",
+    summary="Return the active OBot key of a kind (embed: obot mode only)",
     responses={404: {"model": ErrorRes}},
 )
 async def get_api_key(
+    rag_id: str,
+    kind: keys.Kind = "embed",
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_session),
+) -> ApiKeyRes:
+    rag = await get_owned_rag(db, rag_id, user)
+    _key_kind_allowed(rag, kind)
+    active = await keys.active_key(db, rag_id, kind)
+    if active is None:
+        raise ApiError(404, "NOT_FOUND", "활성화된 API 키가 없어요")
+    return _key_res(active)
+
+
+@router.post(
+    "/rags/{rag_id}/llm-key",
+    response_model=ApiKeyRes,
+    summary="Issue the RAG's OBot LLM key, or return the active one",
+    responses={404: {"model": ErrorRes}},
+)
+async def issue_llm_key(
     rag_id: str,
     user: User = Depends(current_user),
     db: AsyncSession = Depends(get_session),
 ) -> ApiKeyRes:
     rag = await get_owned_rag(db, rag_id, user)
-    if rag.embedding_mode != "obot":
-        raise ApiError(404, "NOT_FOUND", "OBot 임베딩 모드에서만 API 키를 볼 수 있어요")
-    active = await keys.active_key(db, rag_id)
-    if active is None:
-        raise ApiError(404, "NOT_FOUND", "활성화된 API 키가 없어요")
-    return ApiKeyRes(
-        env_name=active.env_name,
-        key=keys.decrypt(active),
-        created_at=active.created_at,
-    )
+    await keys.lock_rag(db, rag)  # two clicks must not race to two active keys
+    key = await keys.active_key(db, rag_id, "llm") or (await keys.issue_key(db, rag_id, "llm"))[0]
+    await db.commit()
+    return _key_res(key)
 
 
 class RotateKeyRes(BaseModel):
@@ -604,19 +631,19 @@ class RotateKeyRes(BaseModel):
 @router.post(
     "/rags/{rag_id}/api-key/rotate",
     response_model=RotateKeyRes,
-    summary="Revoke the active OBot embed key and issue a new one (obot mode only)",
+    summary="Revoke the active OBot key of a kind and issue a new one (embed: obot mode only)",
     responses={404: {"model": ErrorRes}},
 )
 async def rotate_api_key(
     rag_id: str,
+    kind: keys.Kind = "embed",
     user: User = Depends(current_user),
     db: AsyncSession = Depends(get_session),
 ) -> RotateKeyRes:
     rag = await get_owned_rag(db, rag_id, user)
     await keys.lock_rag(db, rag)  # concurrent rotates must not leave 0 or 2 active keys
-    if rag.embedding_mode != "obot":
-        raise ApiError(404, "NOT_FOUND", "OBot 임베딩 모드에서만 API 키를 바꿀 수 있어요")
-    revoked = await keys.revoke_keys(db, rag_id)  # old key stops working at commit (F-10)
-    _, raw = await keys.issue_key(db, rag_id)
+    _key_kind_allowed(rag, kind)
+    revoked = await keys.revoke_keys(db, rag_id, kind)  # old key stops working at commit (F-10)
+    _, raw = await keys.issue_key(db, rag_id, kind)
     await db.commit()
     return RotateKeyRes(key=raw, revoked_key_prefix=revoked[0] if revoked else None)

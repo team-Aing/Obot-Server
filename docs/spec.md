@@ -72,7 +72,7 @@ Core principles:
 | GitHub | **One GitHub App** for both login (user authorization) and repo access (installation), via `httpx` | proposed |
 | AI | Anthropic SDK, Claude Sonnet — fills template slots (§8) and drafts bot prompts. Uses **OBot's own** `ANTHROPIC_API_KEY` from the server `.env`, never the user's key. | proposed |
 | Embedding | **Qwen3-Embedding-4B**, served as model id `obot-embed` behind an OpenAI-compatible API. Native dim 2560 → truncated to **1024** (MRL) and L2-normalized. Queries get the instruction prefix `Instruct: {query_task}\nQuery:{question}`; documents get no prefix. | ✅ confirmed (dim 1024 proposed) |
-| OBot LLM | **gemma-4-26b-a4b-it**, served by vLLM behind an OpenAI-compatible `POST /llm/v1/chat/completions` on the OBot server. Thinking mode off for chatbot answers. | ✅ confirmed |
+| OBot LLM | **gemma-4-26b-a4b-it**, served by an internal OpenAI-compatible server (llama.cpp `llama-server` on the school server; vLLM later) behind OBot's `POST /llm/v1/chat/completions`. Thinking mode off for chatbot answers. | ✅ confirmed |
 | Tests | `pytest`, `pytest-asyncio`, `httpx.AsyncClient`; test DB is in-memory SQLite (`aiosqlite`), MySQL 8 only in CI for migrations (§16.1) | ✅ confirmed (2026-12-11) |
 | Lint/format | `ruff` | proposed |
 | Deploy | Docker, single server (SV) hosting web + embedding server; all production secrets in server `.env` | proposed |
@@ -268,6 +268,7 @@ Static content served by the web client. Server: no work beyond auth endpoints.
 ### F-10 API key management ✅ (usage ⏳)
 - `GET /rags/{id}/api-key` returns the full key for copying. Not `obot` mode → 404.
 - `POST /rags/{id}/api-key/rotate`: issue new key, **revoke old key immediately**, return the full new key once in the response plus `revoked_key_prefix` (`null` if the RAG had no active key). Runs under the RAG lock; any RAG status. Not `obot` mode → 404.
+- Two key kinds per RAG, each at most one active (decided 2026-12-15): `embed` (`obk_live_…`, `OBOT_EMBED_KEY`, issued automatically in `obot` embedding mode) and `llm` (`obk_llm_…`, `OBOT_LLM_KEY`, issued on request by `POST /rags/{id}/llm-key` in either embedding mode). A key only works on its own API (embed key on `/llm` → 401). `GET /rags/{id}/api-key` and `/rotate` take `?kind=embed|llm` (default `embed`); the `obot`-mode-only 404 applies to `embed` only. `env_text` fills `OBOT_LLM_KEY` when an LLM key is active.
 - Keys are stored **encrypted (reversible)**, not hashed, so users can re-copy them (confirmed). Use authenticated encryption (e.g. Fernet/AES-GCM) with the master key in server env `OBOT_KEY_ENCRYPTION_KEY`. Also store a SHA-256 hash for fast lookup on verify.
 - ⏳ `GET /rags/{id}/api-key/usage?from&to`.
 
@@ -297,6 +298,13 @@ See §9 for the exact file set and rules.
 - Request limits: at most **32** inputs per request, each at most **4000** characters (decided 2026-12-13); `model` must be `obot-embed`. Otherwise `400 VALIDATION_ERROR`. Generated code sends one query at a time.
 - Embedder busy (queued over 10 s behind other work) or `OBOT_EMBED_SERVER_URL` unset → `503 EMBED_UNAVAILABLE`; embedder failure → `502 EMBED_ERROR`.
 - Rate limits per RAG, across all its keys so rotating does not reset them (requests/min, tokens/day), configured via server env (`OBOT_EMBED_RPM`, `OBOT_EMBED_TOKENS_PER_DAY`; empty or 0 = off). Values are set after testing, before release (§12.0); until then no limit is enforced.
+
+### F-15a OBot LLM API ✅
+- `POST /llm/v1/chat/completions`, **OpenAI-compatible**, called by generated code when `OBOT_LLM_KEY` is set (§9.3). Auth: `Authorization: Bearer {OBOT_LLM_KEY}` (an `llm`-kind key, F-10). Missing/invalid/revoked/wrong kind → 401.
+- Request: `model` must be `gemma-4-26b-a4b-it`; 1–50 `messages` (`system` / `user` / `assistant`, string content), at most 20,000 characters in total (about 11k tokens of Korean; the model context is 16k); `max_tokens` is capped at 1024 (default 1024); optional `temperature` 0–2 and `response_format` `{"type":"json_object"}`. Other fields are ignored; no streaming. Otherwise `400 VALIDATION_ERROR`.
+- OBot always turns thinking mode off and forwards with its own server key (`OBOT_LLM_SERVER_URL`, `OBOT_LLM_SERVER_KEY`). The reply has only `choices[].message.content`, `finish_reason`, and `usage`.
+- At most 2 requests at the model at once; queued over 10 s or `OBOT_LLM_SERVER_URL` unset → `503 LLM_UNAVAILABLE`; model failure or 60 s timeout (one attempt) → `502 LLM_ERROR`.
+- Usage per key per day as in F-15. Limits per RAG across its `llm` keys (`OBOT_LLM_RPM`, `OBOT_LLM_TOKENS_PER_DAY`; empty or 0 = off). The daily token limit is soft: requests already in flight may pass it.
 
 ### F-16 Admin dashboard ✅
 - `GET /admin/stats?period=7d|30d|all` (default `30d`): users, rags, documents, bots, pull_requests created in the period, and embedding_tokens used in it. Unknown period → 400.
@@ -343,6 +351,7 @@ See §9 for the exact file set and rules.
 | 502 | `GITHUB_ERROR` / `LLM_ERROR` / `EMBED_ERROR` | Upstream failure (`EMBED_ERROR`: the OBot embedding server failed during a PR job) |
 | 503 | `SERVICE_UNAVAILABLE` | A dependency (MySQL) is down — `GET /health` only |
 | 503 | `EMBED_UNAVAILABLE` | An `obot`-mode PR was requested while the server has no `OBOT_EMBED_SERVER_URL` |
+| 503 | `LLM_UNAVAILABLE` | OBot LLM busy or not configured (F-15a) |
 
 ### 7.2 Endpoint index
 
@@ -392,6 +401,8 @@ Task: **1** = Lee Geonwoo (이건우), **2** = Shin Mingi (신민기). See §14 
 | 40 | POST | `/github/webhook` | F-14 | GitHub signature | ✅ | 2 |
 | 41 | GET | `/github/app/setup` | F-06 | user | ✅ | 2 |
 | 42 | GET | `/health` | F-17 | public | ✅ | 2 |
+| 43 | POST | `/rags/{rag_id}/llm-key` | F-10 | user | ✅ | 1 |
+| 44 | POST | `/llm/v1/chat/completions` | F-15a | llm key | ✅ | 1 |
 
 ### 7.3 Endpoint details
 
@@ -545,7 +556,9 @@ Both login endpoints accept an optional `next` query param (a relative path only
 
 #### Keys
 
-**`GET /rags/{rag_id}/api-key`** (404 if not `obot` mode)
+**`POST /rags/{rag_id}/llm-key`** → `200`, same body as `GET …/api-key?kind=llm`; issues the key if the RAG has none, else returns the active one.
+
+**`GET /rags/{rag_id}/api-key?kind=embed|llm`** (`embed`: 404 if not `obot` mode; either: 404 if no active key)
 ```json
 {"env_name":"OBOT_EMBED_KEY","key":"obk_live_xxxx","created_at":"2026-12-10T07:00:00Z"}
 ```
@@ -848,7 +861,7 @@ The generated code picks the answer LLM by which key is set.
 | DataGSM login | In MVP. Second sign-in method; GitHub link required only for repo/PR steps; login-while-signed-in links identities; no auto-merge (§4.2) |
 | Document slug | From filename |
 | Slug collisions | Unique per target repo; auto-rename before first merge, 409 after (§5.3) |
-| Rate / usage limits | Embedding and OBot LLM limits per key (requests/min, tokens/day, free tier) are set after testing, before release (decided 2026-12-11). Build the env-configured mechanism; no limit is enforced until values are set |
+| Rate / usage limits | Embedding and OBot LLM limits per RAG and key kind (requests/min, tokens/day, free tier) are set after testing, before release (decided 2026-12-11). Build the env-configured mechanism; no limit is enforced until values are set |
 | RAGs per repo | One RAG per target repo (option A, decided 2026-12-11). Hold from target save in any status, unique GitHub repo id, released by target change / draft delete / account delete (F-06). `PUT /rags/{id}/target` returns 409 if another RAG targets it; add documents to that RAG instead (F-06) |
 | GitHub App permissions | Minimum for PRs: `contents: write`, `pull_requests: write`, `metadata: read` |
 | User embedding | Any OpenAI-compatible endpoint, user's responsibility; OBot keeps no provider list |
@@ -856,14 +869,15 @@ The generated code picks the answer LLM by which key is set.
 | Index format | JSONL + sharded float16 `.npy` + manifest (§9.1) |
 | OBot embedding model | Qwen3-Embedding-4B → `obot-embed` (1024 dims) |
 | OBot LLM model | gemma-4-26b-a4b-it, OpenAI-compatible `/llm/v1/chat/completions` |
+| OBot LLM key | Separate from the embed key, issued on request, so a RAG can use OBot embedding, the OBot LLM, or both (decided 2026-12-15, F-10) |
+| Before release | The school gemma server runs with a refusal-reducing control vector for other work; OBot must use a gemma instance without it before release (decided 2026-12-15) |
 | Template runtime | Index loads when `obot_rag.router` is imported (`obot` mode manifest/checksum mismatch = boot error); `user` mode embeds in a background thread and chat returns 503 "obot index is warming up" until ready; bot aggregate = one in-memory SQLite table per document; manifest `content_hash` = SHA-256 of `chunks.jsonl`; chat `message` and each history `content` ≤ 1000 chars; generated Text-to-SQL uses a SQL function allowlist + nesting cap |
 | Work split | Task 1 = Lee Geonwoo, Task 2 = Shin Mingi (§14) |
 
 ### 12.0.1 Still open (ask before implementing)
 
-1. **OBot LLM key:** same value as `OBOT_EMBED_KEY` or a separately issued key? (The model and API shape are decided; limits are set before release, §12.0.)
-2. **DataGSM API details:** OAuth endpoint URLs, scopes, and which profile fields to map to `name` / `avatar_url`. Check DataGSM's docs.
-3. **PR branch default:** settings `pr_branch` (`obot/setup`) vs wizard default `obot/{romanized-name}`. Use the setting as a prefix? (Settings are not MVP; use the wizard default for now.)
+1. **DataGSM API details:** OAuth endpoint URLs, scopes, and which profile fields to map to `name` / `avatar_url`. Check DataGSM's docs.
+2. **PR branch default:** settings `pr_branch` (`obot/setup`) vs wizard default `obot/{romanized-name}`. Use the setting as a prefix? (Settings are not MVP; use the wizard default for now.)
 
 ### 12.1 README inconsistencies (fixed 2026-12-10)
 
