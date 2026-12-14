@@ -121,7 +121,7 @@ async def _on_pull_request(payload: dict, db_factory: async_sessionmaker[AsyncSe
 
             for bot_id in pr.bot_ids or []:
                 bot = await db.get(Bot, bot_id)
-                if bot:
+                if bot and bot.status == "pr_open":  # edited since the push: stays `modified`
                     bot.status = "merged"
 
         else:

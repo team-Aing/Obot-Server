@@ -4,7 +4,7 @@ from typing import Literal
 
 import httpx
 from fastapi import APIRouter, Depends, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import keys
 from app.auth import current_user, get_owned_bot, get_owned_rag, require_csrf
 from app.db import get_session
+from app.documents.service import lock_for_write
 from app.errors import ApiError, ErrorRes
 from app.http import shared_http
 from app.models import Bot, Document, PullRequest, Rag, User, new_id
@@ -37,12 +38,16 @@ async def _rag_docs(db: AsyncSession, rag: Rag, doc_ids: list[str]) -> list[Docu
     return [found[d] for d in doc_ids]
 
 
+Tone = Literal["friendly", "polite", "concise"]  # F-11
+MAX_PROMPT_CHARS = 10_000  # user-edited prompts; Claude drafts stop at bot_prompt.MAX_CHARS
+
+
 class PromptDraftReq(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     rag_id: str
     doc_ids: list[str] = Field(max_length=50)
     role: str = Field(default="", max_length=1000)
-    tone: Literal["friendly", "polite", "concise"] = "friendly"
+    tone: Tone = "friendly"
     language: str = Field(default="ko", min_length=2, max_length=32)
 
 
@@ -86,10 +91,10 @@ class BotCreateReq(BaseModel):
     slug: str = Field(min_length=1, max_length=100)
     rag_id: str
     doc_ids: list[str]
-    role: str | None = None
-    tone: str | None = None
-    language: str | None = None
-    system_prompt: str = ""
+    role: str | None = Field(default=None, max_length=1000)
+    tone: Tone | None = None
+    language: str | None = Field(default=None, max_length=32)
+    system_prompt: str = Field(default="", max_length=MAX_PROMPT_CHARS)
 
 
 class BotCreateRes(BaseModel):
@@ -249,7 +254,10 @@ async def get_bot(
     user: User = Depends(current_user),
     db: AsyncSession = Depends(get_session),
 ) -> BotDetailRes:
-    bot = await get_owned_bot(db, bot_id, user)
+    return _detail(await get_owned_bot(db, bot_id, user))
+
+
+def _detail(bot: Bot) -> BotDetailRes:
     return BotDetailRes(
         bot_id=bot.bot_id,
         name=bot.name,
@@ -263,6 +271,52 @@ async def get_bot(
         status=bot.status,
         updated_at=bot.updated_at,
     )
+
+
+NOT_NULL = ("name", "doc_ids", "system_prompt")  # nullable columns may be cleared, these not
+
+
+class BotPatchReq(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    doc_ids: list[str] | None = Field(default=None, min_length=1, max_length=50)
+    role: str | None = Field(default=None, max_length=1000)
+    tone: Tone | None = None
+    language: str | None = Field(default=None, max_length=32)
+    system_prompt: str | None = Field(default=None, max_length=MAX_PROMPT_CHARS)
+
+    @model_validator(mode="after")
+    def _required_stay_set(self):
+        if any(f in self.model_fields_set and getattr(self, f) is None for f in NOT_NULL):
+            raise ValueError("name, doc_ids, system_prompt는 비울 수 없어요")
+        return self
+
+
+@router.patch(
+    "/bots/{bot_id}",
+    response_model=BotDetailRes,
+    summary="Edit a bot (partial); a shipped bot becomes modified",
+    responses={400: {"model": ErrorRes}, 409: {"model": ErrorRes}},
+)
+async def patch_bot(
+    bot_id: str,
+    req: BotPatchReq,
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_session),
+) -> BotDetailRes:
+    bot = await get_owned_bot(db, bot_id, user)
+    rag = await db.get(Rag, bot.rag_id)
+    await lock_for_write(db, rag)  # 409 while a PR job is reading this RAG's bots
+    changes = req.model_dump(exclude_unset=True)
+    if "doc_ids" in changes:
+        await _rag_docs(db, rag, changes["doc_ids"])
+    for field, value in changes.items():
+        setattr(bot, field, value)
+    if changes and bot.status != "draft":  # draft = never shipped: nothing to mark (§5.2)
+        bot.status = "modified"
+    await db.commit()
+    await db.refresh(bot)
+    return _detail(bot)
 
 
 @router.delete("/bots/{bot_id}", status_code=204)

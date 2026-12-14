@@ -166,7 +166,7 @@ PR progress steps (in order, `total = 4`):
 **Embedding mode:** `obot` | `user`.
 
 PR/bot/RAG statuses are kept in sync with GitHub through GitHub App webhooks (`pull_request` events, `POST /github/webhook`).
-- **merged** → PR `merged`; RAG `merged` (or `changes_pending` if more changes are waiting); included bots `merged`; clear `changed` flags on included documents.
+- **merged** → PR `merged`; RAG `merged` (or `changes_pending` if more changes are waiting); included bots still `pr_open` become `merged` (a bot edited after the push stays `modified`); clear `changed` flags on included documents.
 - **closed without merge** → PR `closed`. The RAG goes back to `draft` if it was never merged, otherwise to `changes_pending`; included bots go back to `draft` / `modified`. Nothing is deleted on OBot.
 - **One OBot PR per RAG at a time.** If this RAG already has an OBot PR in `creating` → 409. If it has one in `open`, a new `update` or `bot` request **pushes a new commit to that PR's branch** instead of opening another PR (same `pr_id`, status goes `open` → `creating` → `open`).
 - **Bot PRs require a merged RAG.** Before the RAG's first merge, bots ride along with the RAG's PR (F-12); `type: bot` returns 400 until then.
@@ -282,7 +282,7 @@ Static content served by the web client. Server: no work beyond auth endpoints.
 
 ### F-13 Bot list & edit ✅ (delete ❌)
 - `GET /bots`: per bot — RAG name, document names, endpoint `/obot/bots/{slug}/chat`, status, `pr_number`, plus `pending_count` (bots not yet sent to the repo).
-- `PATCH /bots/{id}` (partial: name, doc_ids, role, tone, language, system_prompt) → `status: modified`.
+- `PATCH /bots/{id}` (partial: name, doc_ids, role, tone, language, system_prompt) → `status: modified`; a `draft` bot (never shipped) stays `draft`. Slug is fixed. `doc_ids` non-empty and in the bot's RAG, else 400; tone one of F-11, else 400; `system_prompt` ≤ 10,000 chars. 409 while the RAG's PR is `creating`.
 - "Send PR": `POST /rags/{rag_id}/pull-requests {"type":"bot","bot_id":...}` — branch `obot/bot-{bot_slug}`, changes **only** the bot prompt file. `.env` unchanged.
 - ❌ `DELETE /bots/{id}`: deletes from OBot only; code already in the repo remains.
 
