@@ -293,5 +293,7 @@ async def test_gate_timeout_leaves_the_line(monkeypatch):
 def test_cost_estimate_errs_high_and_caps_at_the_context():
     small = {"messages": [{"content": "가" * 300}], "max_tokens": 1024}
     assert llm_api._cost(small) == 200 + 8 + 1024
+    digits = {"messages": [{"content": "2026-12-16," * 100}], "max_tokens": 0}
+    assert llm_api._cost(digits) == 1100 + 8  # digits and symbols count one token each
     huge = {"messages": [{"content": "가" * 40_000}], "max_tokens": 1024}
     assert llm_api._cost(huge) == llm_api.CONTEXT_TOKENS
