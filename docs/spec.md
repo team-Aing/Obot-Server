@@ -748,7 +748,9 @@ Rules:
 ### 8.5 Retrieval behavior required in generated code
 
 - **Hybrid search:** keyword (e.g. BM25) + semantic (embedding) combined.
-- **Routing:** `query_router.py` asks the answer LLM (JSON mode) whether a question is `search` or `aggregate`, using the few-shot examples from `routing.json`. If routing fails or is ambiguous, fall back to `search`.
+- **Routing:** `query_router.py` decides whether a question is `search` or `aggregate`, using the example questions in `routing.json`.
+  - **Embedding shortcut (decided 2026-12-21):** the question's query embedding is computed once and reused for search. If its best cosine match among the `search_examples` beats the best match among the `aggregate_examples` by at least the margin, the question is `search` and the answer LLM is not called. The example embeddings are computed once per document and kept in memory.
+  - Otherwise, the answer LLM decides (JSON mode, few-shot examples). If routing fails or is ambiguous, fall back to `search`.
 - **Aggregate questions** ("what's the most expensive item?") run over the **full** document data, not top-k chunks: at startup `records.jsonl` is loaded into an in-memory SQLite table (columns from `config.json`). The LLM writes one `SELECT`, which is executed with a read-only authorizer (SELECT only, no PRAGMA/ATTACH, row limit). The result rows become the answer context. If the SQL fails, fall back to search.
 - Answers include `sources` (document filename, record id, score). For aggregate (SQL) answers `score` is `null`, and bot aggregate answers list no sources.
 
