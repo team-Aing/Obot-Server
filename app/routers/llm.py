@@ -81,9 +81,10 @@ class TokenGate:
         try:
             yield
         finally:
+            # give back before any await: a cancel while waiting for the lock must not leak capacity
+            self.used -= cost
+            self.running -= 1
             async with self._cond:
-                self.used -= cost
-                self.running -= 1
                 self._cond.notify_all()
 
 
