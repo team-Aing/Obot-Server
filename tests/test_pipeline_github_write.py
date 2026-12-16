@@ -240,16 +240,18 @@ async def test_repo_installation_token(monkeypatch):
             return httpx.Response(200, json={"id": 77})
         return httpx.Response(201, json={"token": TOKEN})
 
-    mock_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    monkeypatch.setattr(github_client, "shared_http", lambda: mock_client)
-    monkeypatch.setattr(github_client.GitHubAppClient, "_make_jwt", lambda self: "jwt")
-    assert await github_client.GitHubAppClient().get_repo_installation_token("acme/shop") == TOKEN
-    assert seen[0].url.path == "/repos/acme/shop/installation"
-    assert seen[1].url.path == "/app/installations/77/access_tokens"
-    assert json.loads(seen[1].content) == {
-        "repositories": ["shop"],
-        "permissions": {"contents": "write", "pull_requests": "write"},
-    }
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as mock_client:
+        monkeypatch.setattr(github_client, "shared_http", lambda: mock_client)
+        monkeypatch.setattr(github_client.GitHubAppClient, "_make_jwt", lambda self: "jwt")
+        assert (
+            await github_client.GitHubAppClient().get_repo_installation_token("acme/shop") == TOKEN
+        )
+        assert seen[0].url.path == "/repos/acme/shop/installation"
+        assert seen[1].url.path == "/app/installations/77/access_tokens"
+        assert json.loads(seen[1].content) == {
+            "repositories": ["shop"],
+            "permissions": {"contents": "write", "pull_requests": "write"},
+        }
 
 
 async def test_truncated_listing_still_syncs_owned_folders(repo, writer):
