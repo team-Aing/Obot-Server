@@ -240,12 +240,8 @@ async def test_repo_installation_token(monkeypatch):
             return httpx.Response(200, json={"id": 77})
         return httpx.Response(201, json={"token": TOKEN})
 
-    real = httpx.AsyncClient
-    monkeypatch.setattr(
-        github_client.httpx,
-        "AsyncClient",
-        lambda **kw: real(transport=httpx.MockTransport(handler), **kw),
-    )
+    mock_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(github_client, "shared_http", lambda: mock_client)
     monkeypatch.setattr(github_client.GitHubAppClient, "_make_jwt", lambda self: "jwt")
     assert await github_client.GitHubAppClient().get_repo_installation_token("acme/shop") == TOKEN
     assert seen[0].url.path == "/repos/acme/shop/installation"
