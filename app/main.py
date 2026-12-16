@@ -15,6 +15,7 @@ from app.config import get_settings, require_database_url
 from app.db import get_session, get_sessionmaker
 from app.documents import service as documents_service
 from app.errors import ErrorRes, error_response, install_error_handlers
+from app.http import shared_http
 from app.models import OAuthState, UserSession, utcnow
 from app.pipeline import job as pr_job
 from app.routers import admin, rags
@@ -69,6 +70,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     yield
     resume.cancel()
     cleanup.cancel()
+    await shared_http().aclose()
 
 
 def create_app() -> FastAPI:
