@@ -173,7 +173,7 @@ async def test_unconfigured_server_is_503(client, llm, key, monkeypatch):
 
 async def test_busy_model_is_503(client, llm, key, monkeypatch):
     monkeypatch.setattr(llm_api, "BUSY_WAIT", 0.01)
-    monkeypatch.setattr(llm_api, "LLMS", asyncio.Semaphore(0))
+    monkeypatch.setattr(llm_api, "GATE", llm_api.TokenGate(budget=100, slots=0))
     res = await _post(client, key)
     assert res.status_code == 503 and res.json()["error"]["code"] == "LLM_UNAVAILABLE"
     assert llm.calls == []
@@ -240,3 +240,112 @@ async def test_body_needs_a_key_first_and_is_bounded(client, llm, key):
     assert (await client.post(URL, json=huge)).status_code == 401
     res = await _post(client, key, huge)
     assert res.status_code == 400 and llm.calls == []
+
+
+async def _run_through(gate, costs, hold_for=0.05):
+    """Start one call per cost (in order); return the peak running count and the start order."""
+    peak, order = 0, []
+
+    async def call(i, cost):
+        nonlocal peak
+        async with gate.hold(cost):
+            order.append(i)
+            peak = max(peak, gate.running)
+            await asyncio.sleep(hold_for)
+
+    tasks = []
+    for i, c in enumerate(costs):
+        tasks.append(asyncio.create_task(call(i, c)))
+        await asyncio.sleep(0)  # queue them in this order
+    await asyncio.gather(*tasks)
+    return peak, order
+
+
+async def test_gate_runs_short_calls_up_to_the_slot_count():
+    peak, _ = await _run_through(llm_api.TokenGate(budget=1000, slots=4), [10] * 8)
+    assert peak == 4
+
+
+async def test_gate_never_lets_calls_overflow_the_shared_context():
+    # two calls of 600 do not fit 1000 together: the second waits instead of both failing
+    peak, _ = await _run_through(llm_api.TokenGate(budget=1000, slots=4), [600, 600, 600])
+    assert peak == 1
+
+
+async def test_gate_keeps_order_so_a_long_call_is_not_starved():
+    gate = llm_api.TokenGate(budget=1000, slots=4)
+    _, order = await _run_through(gate, [500, 800, 10, 10, 10])
+    assert order.index(1) < order.index(2)  # the short calls queued behind it do not overtake
+    assert gate.used == 0 and gate.running == 0
+
+
+async def test_gate_timeout_leaves_the_line(monkeypatch):
+    monkeypatch.setattr(llm_api, "BUSY_WAIT", 0.01)
+    gate = llm_api.TokenGate(budget=100, slots=1)
+    async with gate.hold(100):
+        assert gate.used == 100 and gate.running == 1
+        with pytest.raises(llm_api.ApiError):
+            async with gate.hold(10):
+                pass
+    assert gate.used == 0 and gate.running == 0
+    async with gate.hold(10):  # the timed-out caller is gone, so the line moves again
+        assert gate.running == 1
+
+
+def test_cost_estimate_errs_high_and_caps_at_the_context():
+    small = {"messages": [{"content": "가" * 300}], "max_tokens": 1024}
+    assert llm_api._cost(small) == 200 + 8 + 1024
+    digits = {"messages": [{"content": "2026-12-16," * 100}], "max_tokens": 0}
+    assert llm_api._cost(digits) == 1100 + 8  # digits and symbols count one token each
+    huge = {"messages": [{"content": "가" * 40_000}], "max_tokens": 1024}
+    assert llm_api._cost(huge) == llm_api.CONTEXT_TOKENS
+
+
+async def test_gate_gives_capacity_back_when_the_call_fails():
+    gate = llm_api.TokenGate(budget=100, slots=2)
+    with pytest.raises(llm_api.ApiError):
+        async with gate.hold(60):
+            raise llm_api.ApiError(502, "LLM_ERROR", "x")  # what _post raises on a model failure
+    assert gate.used == 0 and gate.running == 0
+
+
+async def test_gate_gives_capacity_back_when_a_running_call_is_cancelled():
+    gate = llm_api.TokenGate(budget=100, slots=2)
+    started = asyncio.Event()
+
+    async def call():
+        async with gate.hold(60):
+            started.set()
+            await asyncio.sleep(10)
+
+    task = asyncio.create_task(call())
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert gate.used == 0 and gate.running == 0
+
+
+async def test_cancelled_waiter_leaves_the_line_and_the_next_one_gets_in():
+    gate = llm_api.TokenGate(budget=100, slots=1)
+    release = asyncio.Event()
+
+    async def holder():
+        async with gate.hold(10):
+            await release.wait()
+
+    async def waiter():
+        async with gate.hold(10):
+            return "ran"
+
+    first = asyncio.create_task(holder())
+    await asyncio.sleep(0)
+    cancelled = asyncio.create_task(waiter())
+    await asyncio.sleep(0)
+    second = asyncio.create_task(waiter())
+    await asyncio.sleep(0)
+    cancelled.cancel()
+    release.set()
+    assert await second == "ran"
+    await first
+    assert gate.used == 0 and gate.running == 0

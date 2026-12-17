@@ -4,7 +4,10 @@ with its own key and thinking mode off, and returns only the answer and usage.""
 
 import asyncio
 import logging
+import re
 import time
+from collections import deque
+from contextlib import asynccontextmanager
 from typing import Literal
 
 import httpx
@@ -30,7 +33,72 @@ MAX_OUTPUT = 1024
 BUSY_WAIT = 10.0  # seconds queued for the model before a 503
 HTTP_TIMEOUT = 60.0
 MAX_BODY = 262_144  # 20k chars fully \u-escaped, plus JSON framing
-LLMS = asyncio.Semaphore(2)  # shortcut: per-process, like app.pipeline.limits (one worker, F-17)
+# gemma's llama-server: 4 slots share one `-c 16384` KV cache (unified; /slots showed n_ctx 16384 on
+# each of the 4, 2026-12-15). Calls that together overflow it all fail with "Context size has been
+# exceeded", so admission counts tokens, not just calls. Without a unified cache each slot gets
+# -c/4, so start it with `-c 16384 -np 4 --kv-unified` or change these numbers.
+CONTEXT_TOKENS = 16_384
+SLOTS = 4
+CHARS_PER_TOKEN = 1.5  # for letters: below the 1.76 measured for Korean, so it errs high
+# digits are one token each, and symbols, Hanja and emoji one or more: count those at 1 each
+_WORDISH = re.compile(r"[\uac00-\ud7a3A-Za-z\s]")
+TOKENS_PER_MESSAGE = 8  # chat-template markers around each message
+
+
+def _text_tokens(text: str) -> int:
+    letters = len(_WORDISH.findall(text))
+    return int(letters / CHARS_PER_TOKEN) + len(text) - letters
+
+
+def _cost(body: dict) -> int:
+    msgs = body["messages"]
+    prompt = sum(_text_tokens(m["content"]) for m in msgs) + TOKENS_PER_MESSAGE * len(msgs)
+    return min(prompt + body["max_tokens"], CONTEXT_TOKENS)  # an oversized call runs alone
+
+
+class TokenGate:
+    """First-come first-served admission while calls in flight fit the slots and the context.
+    shortcut: per-process, like app.pipeline.limits (one worker, F-17)."""
+
+    def __init__(self, budget: int, slots: int):
+        self.budget, self.slots = budget, slots
+        self.used = self.running = 0
+        self._line: deque[object] = deque()
+        self._cond = asyncio.Condition()
+
+    def _admits(self, me: object, cost: int) -> bool:
+        first = self._line[0] is me  # no overtaking, so a long call is never starved by short ones
+        return first and self.running < self.slots and self.used + cost <= self.budget
+
+    @asynccontextmanager
+    async def hold(self, cost: int):
+        me = object()
+        async with self._cond:
+            self._line.append(me)
+            try:
+                await asyncio.wait_for(
+                    self._cond.wait_for(lambda: self._admits(me, cost)), BUSY_WAIT
+                )
+            except TimeoutError:
+                raise ApiError(
+                    503, "LLM_UNAVAILABLE", "OBot LLM이 바빠요. 잠시 뒤 다시 시도해 주세요"
+                ) from None
+            finally:
+                self._line.remove(me)
+                self._cond.notify_all()  # the next in line may fit now
+            self.used += cost
+            self.running += 1
+        try:
+            yield
+        finally:
+            # give back before any await: a cancel while waiting for the lock must not leak capacity
+            self.used -= cost
+            self.running -= 1
+            async with self._cond:
+                self._cond.notify_all()
+
+
+GATE = TokenGate(CONTEXT_TOKENS, SLOTS)
 
 _llm_key = metered.key_auth("llm", "OBot LLM 키가 올바르지 않아요")
 
@@ -107,24 +175,17 @@ def _upstream_body(req: ChatReq) -> dict:
 
 async def _post(client: httpx.AsyncClient, body: dict) -> httpx.Response:
     cfg = get_settings()
-    try:
-        await asyncio.wait_for(LLMS.acquire(), BUSY_WAIT)
-    except TimeoutError:
-        raise ApiError(
-            503, "LLM_UNAVAILABLE", "OBot LLM이 바빠요. 잠시 뒤 다시 시도해 주세요"
-        ) from None
-    try:
-        return await client.post(
-            f"{cfg.obot_llm_server_url}/chat/completions",
-            json=body,
-            headers={"Authorization": f"Bearer {cfg.obot_llm_server_key}"},
-            timeout=HTTP_TIMEOUT,
-        )
-    except httpx.HTTPError as e:
-        log.warning("llm server unreachable: %s", type(e).__name__)
-        raise ApiError(502, "LLM_ERROR", "OBot LLM 호출에 실패했어요") from None
-    finally:
-        LLMS.release()
+    async with GATE.hold(_cost(body)):
+        try:
+            return await client.post(
+                f"{cfg.obot_llm_server_url}/chat/completions",
+                json=body,
+                headers={"Authorization": f"Bearer {cfg.obot_llm_server_key}"},
+                timeout=HTTP_TIMEOUT,
+            )
+        except httpx.HTTPError as e:
+            log.warning("llm server unreachable: %s", type(e).__name__)
+            raise ApiError(502, "LLM_ERROR", "OBot LLM 호출에 실패했어요") from None
 
 
 def _answer(r: httpx.Response) -> tuple[ChatChoice, ChatUsage]:
