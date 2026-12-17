@@ -283,9 +283,11 @@ async def test_gate_timeout_leaves_the_line(monkeypatch):
     monkeypatch.setattr(llm_api, "BUSY_WAIT", 0.01)
     gate = llm_api.TokenGate(budget=100, slots=1)
     async with gate.hold(100):
+        assert gate.used == 100 and gate.running == 1
         with pytest.raises(llm_api.ApiError):
             async with gate.hold(10):
                 pass
+    assert gate.used == 0 and gate.running == 0
     async with gate.hold(10):  # the timed-out caller is gone, so the line moves again
         assert gate.running == 1
 
@@ -297,3 +299,53 @@ def test_cost_estimate_errs_high_and_caps_at_the_context():
     assert llm_api._cost(digits) == 1100 + 8  # digits and symbols count one token each
     huge = {"messages": [{"content": "가" * 40_000}], "max_tokens": 1024}
     assert llm_api._cost(huge) == llm_api.CONTEXT_TOKENS
+
+
+async def test_gate_gives_capacity_back_when_the_call_fails():
+    gate = llm_api.TokenGate(budget=100, slots=2)
+    with pytest.raises(llm_api.ApiError):
+        async with gate.hold(60):
+            raise llm_api.ApiError(502, "LLM_ERROR", "x")  # what _post raises on a model failure
+    assert gate.used == 0 and gate.running == 0
+
+
+async def test_gate_gives_capacity_back_when_a_running_call_is_cancelled():
+    gate = llm_api.TokenGate(budget=100, slots=2)
+    started = asyncio.Event()
+
+    async def call():
+        async with gate.hold(60):
+            started.set()
+            await asyncio.sleep(10)
+
+    task = asyncio.create_task(call())
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert gate.used == 0 and gate.running == 0
+
+
+async def test_cancelled_waiter_leaves_the_line_and_the_next_one_gets_in():
+    gate = llm_api.TokenGate(budget=100, slots=1)
+    release = asyncio.Event()
+
+    async def holder():
+        async with gate.hold(10):
+            await release.wait()
+
+    async def waiter():
+        async with gate.hold(10):
+            return "ran"
+
+    first = asyncio.create_task(holder())
+    await asyncio.sleep(0)
+    cancelled = asyncio.create_task(waiter())
+    await asyncio.sleep(0)
+    second = asyncio.create_task(waiter())
+    await asyncio.sleep(0)
+    cancelled.cancel()
+    release.set()
+    assert await second == "ran"
+    await first
+    assert gate.used == 0 and gate.running == 0
