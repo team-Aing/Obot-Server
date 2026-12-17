@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from . import embed_client, generator, llm, query_router, sql_agent, store
 from .loader import IndexLoadError, load_bots, load_docs
-from .retriever import BM25, search
+from .retriever import BM25, query_vectors, search
 
 _BASE = Path(__file__).parent
 
@@ -95,13 +95,14 @@ def _chat(key: tuple, docs: list, system: str, req: ChatRequest) -> dict:
         raise HTTPException(503, str(e)) from None
     history = [t.model_dump() for t in req.history]
     try:
-        if query_router.route(model, req.message, docs) == "aggregate":
+        queries = query_vectors(docs, req.message)  # reused by routing and search
+        if query_router.route(model, req.message, docs, queries) == "aggregate":
             answer = _aggregate(model, key, docs, system, req.message, history)
             if answer is not None:
                 return answer
         top_k = req.top_k or max(d.config["default_top_k"] for d in docs)
         trio = [(d, INDEXES[d.slug], BM25S[d.slug]) for d in docs]
-        hits = search(trio, req.message, top_k)
+        hits = search(trio, req.message, top_k, queries)
         text = generator.answer(model, system, req.message, hits, DOCS, history)
     except llm.LLMError:
         raise HTTPException(502, "answer LLM request failed") from None

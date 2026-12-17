@@ -1,8 +1,18 @@
-"""Classifies a question as `search` or `aggregate` with the answer LLM."""
+"""Classifies a question as `search` or `aggregate`: by embedding when it is clearly a search,
+otherwise with the answer LLM."""
 
 import json
 
+import numpy as np
+
+from . import embed_client
 from .llm import LLMError, strip_code_fence
+from .retriever import query_group
+
+# shortcut: margin not yet measured on real obot-embed scores; calibrate it on the GPU server
+SKIP_MARGIN = 0.1
+_KEYS = ("search_examples", "aggregate_examples")
+_example_cache = {}  # (doc slug, key) -> normalized example embeddings, computed once
 
 SYSTEM_PROMPT = (
     "You classify questions about a dataset.\n"
@@ -20,8 +30,37 @@ def _examples(docs: list, key: str) -> list:
     return out
 
 
-def route(llm, question: str, docs: list) -> str:
+def _example_vectors(doc, key: str) -> np.ndarray:
+    if (doc.slug, key) not in _example_cache:
+        texts = [str(s) for s in (doc.routing or {}).get(key) or []]
+        mode = doc.manifest["embedding_mode"]
+        vecs = (
+            embed_client.embed(texts, mode, doc.config, doc.manifest, query=True) if texts else None
+        )
+        _example_cache[(doc.slug, key)] = vecs
+    return _example_cache[(doc.slug, key)]
+
+
+def clearly_search(docs: list, queries: dict) -> bool:
+    """The question is far closer to some search example than to every aggregate example."""
+    best = dict.fromkeys(_KEYS, -1.0)
+    try:
+        for doc in docs:
+            q = queries.get(query_group(doc))
+            for key in _KEYS:
+                v = _example_vectors(doc, key)
+                if q is not None and v is not None and v.shape[1] == q.shape[0]:
+                    best[key] = max(best[key], float((v @ q).max()))
+    except embed_client.EmbeddingError:  # the LLM still decides
+        return False
+    search, aggregate = best.values()
+    return search > -1 and aggregate > -1 and search - aggregate >= SKIP_MARGIN
+
+
+def route(llm, question: str, docs: list, queries: dict | None = None) -> str:
     """Anything unreadable falls back to `search`."""
+    if queries and clearly_search(docs, queries):
+        return "search"
     shots = ""
     for label, key in (("search", "search_examples"), ("aggregate", "aggregate_examples")):
         shots += "".join(f"Example ({label}): {s}\n" for s in _examples(docs, key))
