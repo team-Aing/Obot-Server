@@ -23,7 +23,7 @@ class FakeLLM:
 def _load(tmp_path, docs):
     build_package(tmp_path, docs, mode="user")
     m = import_fresh(tmp_path)
-    for n in ("llm", "sql_agent", "query_router"):
+    for n in ("llm", "sql_agent", "query_router", "retriever", "embed_client"):
         setattr(m, n, importlib.import_module(f"obot_rag.{n}"))
     return m, list(m.loader.load_docs(tmp_path / "obot_rag").values())
 
@@ -281,3 +281,64 @@ def test_description_built_once_at_construction(tmp_path):
     llm = FakeLLM(json.dumps({"sql": good}))
     assert m.sql_agent.query(llm, "q", db) == (good, [{"n": 3}])
     assert ran == [good] and db.description in llm.calls[0][1][0]["content"]
+
+
+def _routing_setup(tmp_path, monkeypatch, fail=False):
+    """Search examples point along x, aggregate examples along y; counts embedding calls."""
+    import numpy as np
+
+    m, docs = _load(tmp_path, ROUTE_DOCS)
+    docs[0].routing = {"search_examples": ["찾아줘"], "aggregate_examples": ["몇 개야?"]}
+    vec = {"찾아줘": [1.0, 0.0], "몇 개야?": [0.0, 1.0]}
+    calls = []
+
+    def fake_embed(texts, mode, config, manifest, query=False):
+        calls.append(list(texts))
+        if fail:
+            raise m.embed_client.EmbeddingError("down")
+        return np.asarray([vec[t] for t in texts], dtype=np.float32)
+
+    monkeypatch.setattr(m.query_router.embed_client, "embed", fake_embed)
+
+    def queries(x, y):
+        q = np.asarray([x, y], dtype=np.float32)
+        return {m.retriever.query_group(docs[0]): q / np.linalg.norm(q)}
+
+    return m, docs, queries, calls
+
+
+def test_clear_search_question_skips_the_llm(tmp_path, monkeypatch):
+    m, docs, queries, calls = _routing_setup(tmp_path, monkeypatch)
+    llm = FakeLLM()  # any call would fail: no replies queued
+    assert m.query_router.route(llm, "q", docs, queries(1, 0.1)) == "search"
+    assert m.query_router.route(llm, "q", docs, queries(1, 0.2)) == "search"
+    assert llm.calls == []
+    assert len(calls) == 2  # each example list embedded once, then cached
+
+
+def test_close_call_still_asks_the_llm(tmp_path, monkeypatch):
+    m, docs, queries, _ = _routing_setup(tmp_path, monkeypatch)
+    llm = FakeLLM('{"route": "aggregate"}')
+    assert m.query_router.route(llm, "q", docs, queries(1, 1)) == "aggregate"
+    assert len(llm.calls) == 1
+
+
+def test_aggregate_looking_question_asks_the_llm(tmp_path, monkeypatch):
+    m, docs, queries, _ = _routing_setup(tmp_path, monkeypatch)
+    llm = FakeLLM('{"route": "aggregate"}')
+    assert m.query_router.route(llm, "q", docs, queries(0.1, 1)) == "aggregate"
+
+
+def test_example_embedding_failure_falls_back_to_the_llm(tmp_path, monkeypatch):
+    m, docs, queries, _ = _routing_setup(tmp_path, monkeypatch, fail=True)
+    llm = FakeLLM('{"route": "search"}')
+    assert m.query_router.route(llm, "q", docs, queries(1, 0)) == "search"
+    assert len(llm.calls) == 1
+
+
+def test_missing_examples_fall_back_to_the_llm(tmp_path, monkeypatch):
+    m, docs, queries, _ = _routing_setup(tmp_path, monkeypatch)
+    docs[0].routing = {"search_examples": ["찾아줘"]}
+    llm = FakeLLM('{"route": "search"}')
+    m.query_router.route(llm, "q", docs, queries(1, 0))
+    assert len(llm.calls) == 1
