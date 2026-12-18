@@ -167,6 +167,15 @@ def test_sql_writer_llm_error_502(tmp_path, monkeypatch):
     assert KEY not in r.text
 
 
+@pytest.mark.parametrize("status", [429, 503, 529])
+def test_busy_answer_llm_is_503_with_retry_after(tmp_path, monkeypatch, status):
+    _keys(monkeypatch)
+    client, _ = _serve(tmp_path, Fake(llm_status=status))
+    r = _ask(client, "/obot/rag/products/chat")
+    assert r.status_code == 503 and r.json() == {"detail": "answer LLM is busy"}
+    assert r.headers["Retry-After"] == "5" and KEY not in r.text
+
+
 def test_bot_with_missing_document_fails_at_import(tmp_path):
     bots = {"broken": (["products", "ghost"], "friendly", "ko", "x")}
     build_package(tmp_path, DOCS, bots=bots)

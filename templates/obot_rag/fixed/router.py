@@ -104,6 +104,8 @@ def _chat(key: tuple, docs: list, system: str, req: ChatRequest) -> dict:
         trio = [(d, INDEXES[d.slug], BM25S[d.slug]) for d in docs]
         hits = search(trio, req.message, top_k, queries)
         text = generator.answer(model, system, req.message, hits, DOCS, history)
+    except llm.LLMBusy:  # e.g. OBot's shared model is full: tell the caller to retry
+        raise HTTPException(503, "answer LLM is busy", headers={"Retry-After": "5"}) from None
     except llm.LLMError:
         raise HTTPException(502, "answer LLM request failed") from None
     except embed_client.MissingEmbeddingConfig as e:  # names the variable, never its value
