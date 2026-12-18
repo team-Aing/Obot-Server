@@ -807,6 +807,8 @@ Runtime (generated code):
 
 Auth on chat endpoints is decided by the user's service.
 
+Chat errors: answer LLM busy or rate-limited (HTTP 429, 503 or 529, e.g. OBot's shared model is full) → `503 {"detail":"answer LLM is busy"}` with `Retry-After: 5`; other answer LLM failures → `502 {"detail":"answer LLM request failed"}`; index still warming up → 503 (§12.0).
+
 ### 9.3 User service `.env`
 
 | Var | Required | Notes |
