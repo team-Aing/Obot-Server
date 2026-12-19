@@ -282,11 +282,11 @@ Static content served by the web client. Server: no work beyond auth endpoints.
 - `doc_ids` must belong to `rag_id` → else 400.
 - Bot values are checked on input (create, edit, draft), not first at PR time: `slug` matches `[a-z0-9]+(-[a-z0-9]+)*` (it becomes `obot_rag/bots/{slug}.md`), `language` is a language tag like `ko` or `en-US` (it goes into the front matter), and a `system_prompt` that looks like an API key is rejected (it is committed to the repo). Otherwise 400. `DELETE /bots/{id}` → 409 while the RAG's PR is `creating`.
 
-### F-13 Bot list & edit ✅ (delete ❌)
+### F-13 Bot list & edit ✅
 - `GET /bots`: per bot — RAG name, document names, endpoint `/obot/bots/{slug}/chat`, status, `pr_number`, plus `pending_count` (bots not yet sent to the repo).
 - `PATCH /bots/{id}` (partial: name, doc_ids, role, tone, language, system_prompt) → `status: modified`; a `draft` bot (never shipped) stays `draft`. Slug is fixed. `doc_ids` non-empty and in the bot's RAG, else 400; tone one of F-11, else 400; `system_prompt` ≤ 10,000 chars. 409 while the RAG's PR is `creating`.
 - "Send PR": `POST /rags/{rag_id}/pull-requests {"type":"bot","bot_id":...}` — branch `obot/bot-{bot_slug}`, changes **only** the bot prompt file. `.env` unchanged.
-- ❌ `DELETE /bots/{id}`: deletes from OBot only; code already in the repo remains.
+- `DELETE /bots/{id}`: deletes from OBot only; code already in the repo remains. 409 while the RAG's PR is `creating`.
 
 ### F-14 Generated PR ✅
 See §9 for the exact file set and rules.
