@@ -312,3 +312,37 @@ async def test_me_github_connected_false_for_datagsm_user(app, db: AsyncSession)
     body = r.json()
     assert body["github_connected"] is False
     assert body["datagsm_connected"] is True
+
+
+class _BrokenGitHub(httpx.AsyncBaseTransport):
+    def __init__(self, failure: str):
+        self.failure = failure
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/login/oauth/access_token":
+            if self.failure == "network":
+                raise httpx.ConnectError("down", request=request)
+            if self.failure == "html":
+                return httpx.Response(200, content=b"<html>maintenance</html>")
+            return httpx.Response(200, json={"access_token": "ghu_test"})
+        if self.failure == "profile":
+            return httpx.Response(200, json={"message": "no id here"})
+        return httpx.Response(200, json=["not", "an", "object"])
+
+
+@pytest.mark.parametrize("failure", ["network", "html", "profile", "list"])
+async def test_callback_bad_github_reply_is_502_not_500(app, db: AsyncSession, failure):
+    from app.routers.auth import get_github_http
+
+    async def dep():
+        async with httpx.AsyncClient(transport=_BrokenGitHub(failure)) as client:
+            yield client
+
+    app.dependency_overrides[get_github_http] = dep
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        raw = await create_state(db, "github")
+        await db.commit()
+        r = await c.get(f"/auth/github/callback?code=x&state={raw}", follow_redirects=False)
+    assert r.status_code == 502 and r.json()["error"]["code"] == "GITHUB_ERROR"
