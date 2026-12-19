@@ -518,3 +518,65 @@ async def test_webhook_body_is_capped_before_the_signature_check(webhook_client,
         headers={"X-GitHub-Event": "pull_request", "X-Hub-Signature-256": _sign(body)},
     )
     assert r.status_code == 413
+
+
+async def _deliver(client, delivery: str):
+    body = json.dumps({"action": "closed", "repository": {"full_name": REPO}}).encode()
+    return await client.post(
+        "/github/webhook",
+        content=body,
+        headers={
+            "X-Hub-Signature-256": _sign(body),
+            "X-GitHub-Event": "pull_request",
+            "X-GitHub-Delivery": delivery,
+        },
+    )
+
+
+async def test_same_delivery_id_is_handled_once(webhook_client, monkeypatch):
+    from collections import OrderedDict
+
+    from app.routers import webhook as webhook_api
+
+    monkeypatch.setattr(webhook_api, "_handled", OrderedDict())
+    seen = []
+
+    async def handler(payload, factory):
+        seen.append(payload["action"])
+
+    monkeypatch.setattr(webhook_api, "_on_pull_request", handler)
+    for delivery in ("d-1", "d-1", "d-2"):
+        assert (await _deliver(webhook_client, delivery)).status_code == 204
+    assert seen == ["closed", "closed"]  # d-1 once, d-2 once
+
+
+async def test_failed_delivery_runs_again_on_redelivery(webhook_client, monkeypatch):
+    from collections import OrderedDict
+
+    from app.routers import webhook as webhook_api
+
+    monkeypatch.setattr(webhook_api, "_handled", OrderedDict())
+    attempts = []
+
+    async def flaky(payload, factory):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise RuntimeError("db down")
+
+    monkeypatch.setattr(webhook_api, "_on_pull_request", flaky)
+    with pytest.raises(RuntimeError):  # ASGITransport re-raises background task errors
+        await _deliver(webhook_client, "d-9")
+    assert (await _deliver(webhook_client, "d-9")).status_code == 204
+    assert len(attempts) == 2
+
+
+def test_handled_ids_are_bounded(monkeypatch):
+    from collections import OrderedDict
+
+    from app.routers import webhook as webhook_api
+
+    monkeypatch.setattr(webhook_api, "_handled", OrderedDict())
+    monkeypatch.setattr(webhook_api, "HANDLED_MAX", 2)
+    for d in ("a", "b", "c"):
+        webhook_api._mark_handled(d)
+    assert list(webhook_api._handled) == ["b", "c"]
