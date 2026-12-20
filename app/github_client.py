@@ -4,10 +4,11 @@ import base64
 import time
 from urllib.parse import quote
 
+import httpx
 import jwt
 
 from app.config import get_settings
-from app.errors import ApiError
+from app.errors import ApiError, GitHubUnreachable
 from app.http import shared_http
 
 _GH_API = "https://api.github.com"
@@ -26,6 +27,14 @@ def _encode(segment: str) -> str:
     return quote(segment, safe="")
 
 
+async def _send(method: str, url: str, **kw) -> httpx.Response:
+    """A network failure is GitHub's fault for the caller too: 502, never a 500."""
+    try:
+        return await shared_http().request(method, url, **kw)
+    except httpx.HTTPError:
+        raise GitHubUnreachable() from None
+
+
 class GitHubAppClient:
     """Stateless helper: uses the process-wide HTTP pool (app/http.py); safe for concurrent use."""
 
@@ -40,7 +49,8 @@ class GitHubAppClient:
 
     async def get_installation_token(self, installation_id: int) -> str:
         app_jwt = self._make_jwt()
-        r = await shared_http().post(
+        r = await _send(
+            "POST",
             f"{_GH_API}/app/installations/{installation_id}/access_tokens",
             headers=_bearer(app_jwt),
         )
@@ -53,13 +63,13 @@ class GitHubAppClient:
         scoped to that repo with only the permissions the job needs."""
         owner, repo = full_name.split("/", 1)
         headers = _bearer(self._make_jwt())
-        http = shared_http()
-        r = await http.get(
-            f"{_GH_API}/repos/{_encode(owner)}/{_encode(repo)}/installation", headers=headers
+        r = await _send(
+            "GET", f"{_GH_API}/repos/{_encode(owner)}/{_encode(repo)}/installation", headers=headers
         )
         if r.status_code != 200:
             raise ApiError(502, "GITHUB_ERROR", "GitHub App이 이 레포에 설치되어 있지 않아요")
-        r = await http.post(
+        r = await _send(
+            "POST",
             f"{_GH_API}/app/installations/{r.json()['id']}/access_tokens",
             headers=headers,
             json={
@@ -72,7 +82,8 @@ class GitHubAppClient:
         return r.json()["token"]
 
     async def get_user_installations(self, user_token: str) -> list[dict]:
-        r = await shared_http().get(
+        r = await _send(
+            "GET",
             f"{_GH_API}/user/installations",
             headers=_auth(user_token),
             params={"per_page": 100},
@@ -82,7 +93,8 @@ class GitHubAppClient:
         return r.json().get("installations", [])
 
     async def get_installation_repos(self, installation_id: int, user_token: str) -> list[dict]:
-        r = await shared_http().get(
+        r = await _send(
+            "GET",
             f"{_GH_API}/user/installations/{installation_id}/repositories",
             headers=_auth(user_token),
             params={"per_page": 100},
@@ -93,7 +105,8 @@ class GitHubAppClient:
 
     async def get_repo(self, full_name: str, token: str) -> dict | None:
         owner, repo = full_name.split("/", 1)
-        r = await shared_http().get(
+        r = await _send(
+            "GET",
             f"{_GH_API}/repos/{_encode(owner)}/{_encode(repo)}",
             headers=_auth(token),
         )
@@ -105,7 +118,8 @@ class GitHubAppClient:
 
     async def branch_exists(self, full_name: str, branch: str, token: str) -> bool:
         owner, repo = full_name.split("/", 1)
-        r = await shared_http().get(
+        r = await _send(
+            "GET",
             f"{_GH_API}/repos/{_encode(owner)}/{_encode(repo)}/branches/{_encode(branch)}",
             headers=_auth(token),
         )
@@ -117,7 +131,8 @@ class GitHubAppClient:
 
     async def get_tree(self, full_name: str, ref: str, token: str) -> list[dict]:
         owner, repo = full_name.split("/", 1)
-        r = await shared_http().get(
+        r = await _send(
+            "GET",
             f"{_GH_API}/repos/{_encode(owner)}/{_encode(repo)}/git/trees/{_encode(ref)}",
             headers=_auth(token),
             params={"recursive": "1"},
@@ -128,7 +143,8 @@ class GitHubAppClient:
 
     async def get_file_content(self, full_name: str, path: str, ref: str, token: str) -> str | None:
         owner, repo = full_name.split("/", 1)
-        r = await shared_http().get(
+        r = await _send(
+            "GET",
             f"{_GH_API}/repos/{_encode(owner)}/{_encode(repo)}/contents/{path}",
             headers=_auth(token),
             params={"ref": ref},
@@ -146,7 +162,8 @@ class GitHubAppClient:
 
     async def list_branches(self, full_name: str, token: str) -> list[str]:
         owner, repo = full_name.split("/", 1)
-        r = await shared_http().get(
+        r = await _send(
+            "GET",
             f"{_GH_API}/repos/{_encode(owner)}/{_encode(repo)}/branches",
             headers=_auth(token),
             params={"per_page": 100},
@@ -157,7 +174,8 @@ class GitHubAppClient:
 
     async def get_contents(self, full_name: str, path: str, ref: str, token: str) -> list[dict]:
         owner, repo = full_name.split("/", 1)
-        r = await shared_http().get(
+        r = await _send(
+            "GET",
             f"{_GH_API}/repos/{_encode(owner)}/{_encode(repo)}/contents/{path}",
             headers=_auth(token),
             params={"ref": ref},

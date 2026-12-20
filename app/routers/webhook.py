@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import json
+from collections import OrderedDict
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request, Response
 from sqlalchemy import select
@@ -42,12 +43,32 @@ async def _read_capped(request: Request) -> bytes:
     return bytes(body)
 
 
+# shortcut: per process and lost on restart (one worker, F-17); the handlers are idempotent anyway,
+# so a repeat after a restart only redoes the same writes. Use a table if workers ever multiply.
+_handled: OrderedDict[str, None] = OrderedDict()
+HANDLED_MAX = 10_000
+
+
+def _mark_handled(delivery: str | None) -> None:
+    if delivery:
+        _handled[delivery] = None
+        while len(_handled) > HANDLED_MAX:
+            _handled.popitem(last=False)
+
+
+async def _handle_once(handler, payload: dict, db_factory, delivery: str | None) -> None:
+    """Marked only after success, so a redelivery of a failed event still runs."""
+    await handler(payload, db_factory)
+    _mark_handled(delivery)
+
+
 @router.post("/github/webhook", status_code=204)
 async def github_webhook(
     request: Request,
     background_tasks: BackgroundTasks,
     x_hub_signature_256: str | None = Header(None),
     x_github_event: str | None = Header(None),
+    x_github_delivery: str | None = Header(None),
     db_factory: async_sessionmaker[AsyncSession] = Depends(get_db_factory),
 ) -> Response:
     body = await _read_capped(request)
@@ -57,10 +78,15 @@ async def github_webhook(
         payload = json.loads(body)
     except ValueError:
         raise ApiError(400, "VALIDATION_ERROR", "웹훅 본문이 JSON이 아니에요") from None
-    if x_github_event == "pull_request":
-        background_tasks.add_task(_on_pull_request, payload, db_factory)
-    elif x_github_event in ("installation", "installation_repositories"):
-        background_tasks.add_task(_on_installation, payload, db_factory)
+    if x_github_delivery in _handled:  # GitHub redelivers with the same id
+        return Response(status_code=204)
+    handler = {
+        "pull_request": _on_pull_request,
+        "installation": _on_installation,
+        "installation_repositories": _on_installation,
+    }.get(x_github_event or "")
+    if handler:
+        background_tasks.add_task(_handle_once, handler, payload, db_factory, x_github_delivery)
     return Response(status_code=204)
 
 

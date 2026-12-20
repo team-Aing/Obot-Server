@@ -94,7 +94,7 @@ Core principles:
 |---|---|
 | Anonymous | Landing page, login endpoints, `GET /obot/health` (generated code) |
 | `user` | Everything under their own account |
-| `admin` | `user` + `/admin/*`. Granted by server env `ADMIN_GITHUB_LOGINS` (comma-separated) on login; no API to grant admin. |
+| `admin` | `user` + `/admin/*`. Granted by server env `ADMIN_GITHUB_LOGINS` (comma-separated) on GitHub login, and dropped on the next GitHub login once the name is removed from it; no API to grant admin. |
 | OBot key holder | `POST /embed/v1/embeddings` only (Bearer `OBOT_EMBED_KEY`) |
 
 ### 4.2 Authentication
@@ -282,11 +282,11 @@ Static content served by the web client. Server: no work beyond auth endpoints.
 - `doc_ids` must belong to `rag_id` → else 400.
 - Bot values are checked on input (create, edit, draft), not first at PR time: `slug` matches `[a-z0-9]+(-[a-z0-9]+)*` (it becomes `obot_rag/bots/{slug}.md`), `language` is a language tag like `ko` or `en-US` (it goes into the front matter), and a `system_prompt` that looks like an API key is rejected (it is committed to the repo). Otherwise 400. `DELETE /bots/{id}` → 409 while the RAG's PR is `creating`.
 
-### F-13 Bot list & edit ✅ (delete ❌)
+### F-13 Bot list & edit ✅
 - `GET /bots`: per bot — RAG name, document names, endpoint `/obot/bots/{slug}/chat`, status, `pr_number`, plus `pending_count` (bots not yet sent to the repo).
 - `PATCH /bots/{id}` (partial: name, doc_ids, role, tone, language, system_prompt) → `status: modified`; a `draft` bot (never shipped) stays `draft`. Slug is fixed. `doc_ids` non-empty and in the bot's RAG, else 400; tone one of F-11, else 400; `system_prompt` ≤ 10,000 chars. 409 while the RAG's PR is `creating`.
 - "Send PR": `POST /rags/{rag_id}/pull-requests {"type":"bot","bot_id":...}` — branch `obot/bot-{bot_slug}`, changes **only** the bot prompt file. `.env` unchanged.
-- ❌ `DELETE /bots/{id}`: deletes from OBot only; code already in the repo remains.
+- `DELETE /bots/{id}`: deletes from OBot only; code already in the repo remains. 409 while the RAG's PR is `creating`.
 
 ### F-14 Generated PR ✅
 See §9 for the exact file set and rules.
@@ -748,7 +748,9 @@ Rules:
 ### 8.5 Retrieval behavior required in generated code
 
 - **Hybrid search:** keyword (e.g. BM25) + semantic (embedding) combined.
-- **Routing:** `query_router.py` asks the answer LLM (JSON mode) whether a question is `search` or `aggregate`, using the few-shot examples from `routing.json`. If routing fails or is ambiguous, fall back to `search`.
+- **Routing:** `query_router.py` decides whether a question is `search` or `aggregate`, using the example questions in `routing.json`.
+  - **Embedding shortcut (decided 2026-12-21):** the question's query embedding is computed once and reused for search. If its best cosine match among the `search_examples` beats the best match among the `aggregate_examples` by at least the margin, the question is `search` and the answer LLM is not called. The example embeddings are computed once per document and kept in memory.
+  - Otherwise, the answer LLM decides (JSON mode, few-shot examples). If routing fails or is ambiguous, fall back to `search`. An embedding failure never blocks an aggregate answer: routing then asks the LLM, and only a search reports the embedding error.
 - **Aggregate questions** ("what's the most expensive item?") run over the **full** document data, not top-k chunks: at startup `records.jsonl` is loaded into an in-memory SQLite table (columns from `config.json`). The LLM writes one `SELECT`, which is executed with a read-only authorizer (SELECT only, no PRAGMA/ATTACH, row limit). The result rows become the answer context. If the SQL fails, fall back to search.
 - Answers include `sources` (document filename, record id, score). For aggregate (SQL) answers `score` is `null`, and bot aggregate answers list no sources.
 
@@ -804,6 +806,8 @@ Runtime (generated code):
 | GET | `/obot/health` | `{"status":"ok","embedding_key":true,"llm":"claude","rags":["products","faq","shipping"],"bots":["shopping"]}` (public) |
 
 Auth on chat endpoints is decided by the user's service.
+
+Chat errors: answer LLM busy or rate-limited (HTTP 429, 503 or 529, e.g. OBot's shared model is full) → `503 {"detail":"answer LLM is busy"}` with `Retry-After: 5`; other answer LLM failures → `502 {"detail":"answer LLM request failed"}`; index still warming up → 503 (§12.0).
 
 ### 9.3 User service `.env`
 
