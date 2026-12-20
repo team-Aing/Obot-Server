@@ -1,46 +1,84 @@
+# One GPU server runs everything (spec F-17, §16). The model servers (obot-embed on :8081, gemma
+# on :8080) already run natively there and listen on 127.0.0.1 only, so the containers that call
+# them use the host network. Every service binds 127.0.0.1 except the proxy.
+#   Layout on the server:  ~/obot/Obot-Server (this repo, with .env)  ~/obot/Obot-client
+#   Deploy:                bash scripts/deploy.sh
+name: obot
+
+x-api: &api
+  image: obot-server:${OBOT_SERVER_TAG:-latest}
+  build: .
+  env_file: .env
+  network_mode: host
+  volumes:
+    - storage:/app/storage  # uploaded documents and pipeline caches survive redeploys
+  depends_on:
+    db:
+      condition: service_healthy
+
 services:
-  api:
-    image: obot-server:${OBOT_SERVER_TAG:-latest}
-    build: .
-    env_file: .env
+  db:
+    image: mysql:8.0
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci"]
+    env_file: db.env  # MySQL credentials, read by this container only (not by the API)
     ports:
-      - "127.0.0.1:8000:8000"  # only the host's reverse proxy reaches the API
+      - "127.0.0.1:${MYSQL_PORT:-3306}:3306"  # the API (host network) reaches it here only
     volumes:
-      - storage:/app/storage  # uploaded documents and pipeline caches survive redeploys
+      - db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]  # alive even if access is denied, so no password in `ps`
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  migrate:  # schema first; backward compatible, so a rollback needs no down-migration (§16.2)
+    <<: *api
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+
+  api:
+    <<: *api
+    # the image CMD: one worker (F-17), loopback only; the proxy below is the way in
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
       interval: 15s
       timeout: 5s
       retries: 5
       start_period: 20s
+    restart: unless-stopped
+
+  web:
+    image: obot-client:${OBOT_CLIENT_TAG:-latest}
+    build:
+      context: ${OBOT_CLIENT_DIR:-../Obot-client}
+      args:
+        NEXT_PUBLIC_API_BASE_URL: /api/v1  # same origin: the browser calls the proxy below
+    network_mode: host
+    environment:
+      HOSTNAME: 127.0.0.1
+      PORT: "3000"
+      API_INTERNAL_URL: http://127.0.0.1:8000  # server-side rendering skips the proxy
     depends_on:
-      db:
+      api:
         condition: service_healthy
     restart: unless-stopped
 
-  db:
-    image: mysql:8.0
+  proxy:
+    image: nginx:1.27-alpine
+    network_mode: host
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
-      MYSQL_DATABASE: ${MYSQL_DATABASE:-obot}
-      MYSQL_USER: ${MYSQL_USER:-obot}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      OBOT_HTTP_PORT: ${OBOT_HTTP_PORT:-80}
     volumes:
-      - db_data:/var/lib/mysql
-    healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u root -p$$MYSQL_ROOT_PASSWORD"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
+      - ./deploy/nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
+    depends_on:
+      - api
+      - web
     restart: unless-stopped
-
-  # redis:
-  #   image: redis:7-alpine
-  #   volumes:
-  #     - redis_data:/data
-  #   restart: unless-stopped
 
 volumes:
   db_data:
   storage:
-  # redis_data:

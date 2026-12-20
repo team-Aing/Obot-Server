@@ -26,8 +26,7 @@ USER app
 
 EXPOSE 8000
 # One worker on purpose: job concurrency limits, background tasks and the startup sweep are
-# per process (spec F-17). Trust X-Forwarded-* from the host's reverse proxy: the port is
-# published on 127.0.0.1 only. Other services on the compose network can also reach api:8000,
-# so nothing may rely on the client IP (nothing does today).
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", \
-     "--proxy-headers", "--forwarded-allow-ips", "*"]
+# per process (spec F-17). Safe defaults for a bare `docker run`: loopback only, trusting forwarded
+# headers from a local proxy only. docker-compose.yml runs it on the host network the same way.
+CMD ["uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000", "--workers", "1", \
+     "--proxy-headers", "--forwarded-allow-ips", "127.0.0.1"]
