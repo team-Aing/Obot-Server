@@ -160,6 +160,8 @@ async def github_callback(
 
     if github_login_name.lower() in cfg.admin_github_logins:
         user.role = "admin"
+    elif user.role == "admin":  # taken off ADMIN_GITHUB_LOGINS: the next login drops the role
+        user.role = "user"
 
     user.github_access_token_enc = enc_token
     session_token = await create_session(db, user)

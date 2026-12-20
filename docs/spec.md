@@ -94,7 +94,7 @@ Core principles:
 |---|---|
 | Anonymous | Landing page, login endpoints, `GET /obot/health` (generated code) |
 | `user` | Everything under their own account |
-| `admin` | `user` + `/admin/*`. Granted by server env `ADMIN_GITHUB_LOGINS` (comma-separated) on login; no API to grant admin. |
+| `admin` | `user` + `/admin/*`. Granted by server env `ADMIN_GITHUB_LOGINS` (comma-separated) on GitHub login, and dropped on the next GitHub login once the name is removed from it; no API to grant admin. |
 | OBot key holder | `POST /embed/v1/embeddings` only (Bearer `OBOT_EMBED_KEY`) |
 
 ### 4.2 Authentication

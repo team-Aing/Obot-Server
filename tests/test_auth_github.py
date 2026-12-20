@@ -346,3 +346,26 @@ async def test_callback_bad_github_reply_is_502_not_500(app, db: AsyncSession, f
         await db.commit()
         r = await c.get(f"/auth/github/callback?code=x&state={raw}", follow_redirects=False)
     assert r.status_code == 502 and r.json()["error"]["code"] == "GITHUB_ERROR"
+
+
+async def test_admin_removed_from_env_loses_role_on_next_login(app, db: AsyncSession, monkeypatch):
+    from app.routers.auth import get_github_http
+
+    app.dependency_overrides[get_github_http] = _gh_dep(github_id=99, login="admin_gh")
+
+    async def login():
+        get_settings.cache_clear()
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as c:
+            raw = await create_state(db, "github")
+            await db.commit()
+            await c.get(f"/auth/github/callback?code=abc&state={raw}", follow_redirects=False)
+        user = (await db.execute(select(User).where(User.github_id == 99))).scalars().first()
+        await db.refresh(user)
+        return user.role
+
+    monkeypatch.setenv("ADMIN_GITHUB_LOGINS", "admin_gh")
+    assert await login() == "admin"
+    monkeypatch.setenv("ADMIN_GITHUB_LOGINS", "")
+    assert await login() == "user"
