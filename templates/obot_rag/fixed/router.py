@@ -95,7 +95,10 @@ def _chat(key: tuple, docs: list, system: str, req: ChatRequest) -> dict:
         raise HTTPException(503, str(e)) from None
     history = [t.model_dump() for t in req.history]
     try:
-        queries = query_vectors(docs, req.message)  # reused by routing and search
+        try:  # reused by routing and search; without it routing asks the LLM, as before
+            queries = query_vectors(docs, req.message)
+        except embed_client.EmbeddingError:
+            queries = None  # aggregate answers need no embedding; search retries and reports it
         if query_router.route(model, req.message, docs, queries) == "aggregate":
             answer = _aggregate(model, key, docs, system, req.message, history)
             if answer is not None:

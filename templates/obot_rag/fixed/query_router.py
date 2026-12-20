@@ -12,7 +12,9 @@ from .retriever import query_group
 # shortcut: margin not yet measured on real obot-embed scores; calibrate it on the GPU server
 SKIP_MARGIN = 0.1
 _KEYS = ("search_examples", "aggregate_examples")
-_example_cache = {}  # (doc slug, key) -> normalized example embeddings, computed once
+# (doc slug, key) -> normalized example embeddings. Check-then-set from threadpool handlers: two
+# first requests may both embed the examples, which is harmless
+_example_cache = {}
 
 SYSTEM_PROMPT = (
     "You classify questions about a dataset.\n"
@@ -30,7 +32,7 @@ def _examples(docs: list, key: str) -> list:
     return out
 
 
-def _example_vectors(doc, key: str) -> np.ndarray:
+def _example_vectors(doc, key: str) -> np.ndarray | None:
     if (doc.slug, key) not in _example_cache:
         texts = [str(s) for s in (doc.routing or {}).get(key) or []]
         mode = doc.manifest["embedding_mode"]

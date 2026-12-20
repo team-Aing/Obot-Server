@@ -3,6 +3,7 @@
 import importlib
 import json
 import logging
+import sys
 import threading
 
 import httpx
@@ -157,6 +158,29 @@ def test_bot_default_top_k_is_max_over_documents(tmp_path, monkeypatch):
     r = _ask(client, "/obot/bots/helper/chat")
     assert r.status_code == 200, r.text
     assert len(r.json()["sources"]) == 2
+
+
+def test_aggregate_answer_survives_an_embedding_outage(tmp_path, monkeypatch):
+    _keys(monkeypatch)
+    fake = Fake(route="aggregate", sql_replies=['SELECT MAX("price") AS m FROM "products"'])
+    client, _ = _serve(tmp_path, fake)
+    fake.embed_status = 500  # down after the index loaded
+    r = _ask(client, "/obot/rag/products/chat")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"answer": "ANSWER", "sources": []}
+
+
+def test_clear_search_embeds_the_question_once_and_skips_routing(tmp_path, monkeypatch):
+    _keys(monkeypatch)
+    fake = Fake(route="aggregate")  # routing would wrongly say aggregate if it were asked
+    client, router = _serve(tmp_path, fake)
+    query_router = sys.modules["obot_rag.query_router"]
+    monkeypatch.setattr(query_router, "clearly_search", lambda docs, queries: True)
+    before = fake.embed_calls
+    r = _ask(client, "/obot/rag/products/chat")
+    assert r.status_code == 200, r.text
+    assert fake.embed_calls - before == 1  # one question embedding, shared by routing and search
+    assert r.json()["sources"]  # answered by search, so the routing LLM was not asked
 
 
 def test_sql_writer_llm_error_502(tmp_path, monkeypatch):
