@@ -33,6 +33,8 @@ async def _rag_docs(db: AsyncSession, rag: Rag, doc_ids: list[str]) -> list[Docu
     """The documents of `doc_ids`, in request order; any not in `rag` → 400 (F-12)."""
     if not doc_ids:
         return []
+    if len(doc_ids) != len(set(doc_ids)):
+        raise ApiError(400, "VALIDATION_ERROR", "문서 ID가 중복됐어요")
     q = select(Document).where(Document.doc_id.in_(doc_ids), Document.rag_id == rag.rag_id)
     found = {d.doc_id: d for d in (await db.execute(q)).scalars()}
     if any(d not in found for d in doc_ids):

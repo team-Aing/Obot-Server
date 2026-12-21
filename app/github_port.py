@@ -2,6 +2,7 @@
 helper"). Task 2 implements it with the GitHub App (installation tokens, §4.2); tests use a fake.
 Until then `get_github` answers 502 GITHUB_ERROR so nothing pretends to work."""
 
+import re
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -88,22 +89,28 @@ class _RealGitHubPort:
         raise ApiError(502, "GITHUB_ERROR", "GitHub App 설치를 찾을 수 없어요")
 
     async def get_repo(self, full_name: str) -> RepoInfo | None:
+        # Confirm the App installation can reach this repo.
+        inst_data = None
         for inst_id in self._installation_ids:
             try:
                 token = await self._app.get_installation_token(inst_id)
-                data = await self._app.get_repo(full_name, token)
-                if data is not None:
-                    return RepoInfo(
-                        id=data["id"],
-                        full_name=data["full_name"],
-                        private=data["private"],
-                        can_push=data.get("permissions", {}).get("push", False),
-                    )
+                inst_data = await self._app.get_repo(full_name, token)
+                if inst_data is not None:
+                    break
             except GitHubUnreachable:
                 raise  # an outage, not "this installation has no access"
             except ApiError:
                 continue
-        return None
+        if inst_data is None:
+            return None
+        # Use the user's personal token to get *their* actual push permission.
+        user_data = await self._app.get_repo(full_name, self._token)
+        return RepoInfo(
+            id=inst_data["id"],
+            full_name=inst_data["full_name"],
+            private=inst_data["private"],
+            can_push=(user_data or {}).get("permissions", {}).get("push", False),
+        )
 
     async def branch_exists(self, full_name: str, branch: str) -> bool:
         token = await self._installation_token()
@@ -116,7 +123,7 @@ class _RealGitHubPort:
             if item.get("type") != "blob" or not item["path"].endswith(".py"):
                 continue
             content = await self._app.get_file_content(full_name, item["path"], ref, token)
-            if content and "FastAPI()" in content:
+            if content and re.search(r"FastAPI\s*\(", content):
                 return item["path"]
         return None
 

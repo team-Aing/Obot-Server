@@ -87,7 +87,8 @@ def _read_json(text: str, _progress: Callable[[int], None]) -> list[dict[str, An
 
 
 def _read_jsonl(text: str, progress: Callable[[int], None]) -> list[dict[str, Any]]:
-    lines = text.splitlines()
+    # Split only on Unix/Windows newlines; U+2028/U+2029 are valid inside JSON strings.
+    lines = re.split(r"\r?\n", text)
     records = []
     for lineno, line in enumerate(lines, 1):
         if not line.strip():

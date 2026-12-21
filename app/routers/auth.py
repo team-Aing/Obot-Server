@@ -23,7 +23,7 @@ from app.oauth_state import consume_state, create_state
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
-_NEXT_RE = re.compile(r"^/(?!/).*")
+_NEXT_RE = re.compile(r"^/(?![/\\]).*")
 
 
 def _derive_code_verifier(raw_state: str) -> str:

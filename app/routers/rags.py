@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import keys
 from app.auth import current_user, get_owned_rag, require_csrf
 from app.db import get_session
+from app.documents import storage
 from app.documents.service import lock_for_write
 from app.errors import ApiError, ErrorRes
 from app.github_port import GitHubPort, get_github
@@ -283,6 +284,7 @@ async def delete_rag(
         raise ApiError(409, "CONFLICT", "초안 상태의 RAG만 삭제할 수 있어요")
     await db.delete(rag)
     await db.commit()
+    storage.remove_rag(rag_id)
     return Response(status_code=204)
 
 

@@ -382,8 +382,8 @@ def _set_top_k(value):
 
 def _rewrite_first_line(name, row):
     def edit(d):
-        lines = (d / name).read_text().splitlines()
-        (d / name).write_text("\n".join([json.dumps(row), *lines[1:]]) + "\n")
+        lines = (d / name).read_text(encoding="utf-8").splitlines()
+        (d / name).write_text("\n".join([json.dumps(row), *lines[1:]]) + "\n", encoding="utf-8")
 
     return edit
 

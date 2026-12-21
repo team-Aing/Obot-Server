@@ -90,6 +90,8 @@ class Settings:
     frontend_base_url: str = field(
         default_factory=lambda: os.environ.get("FRONTEND_BASE_URL", "http://localhost:3000")
     )
+    # Set OBOT_DOCS=1 to expose /docs and /redoc in production (default: off)
+    docs_enabled: bool = field(default_factory=lambda: os.environ.get("OBOT_DOCS", "") == "1")
 
 
 def require_database_url() -> str:
