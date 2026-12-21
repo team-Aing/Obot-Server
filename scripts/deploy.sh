@@ -1,30 +1,51 @@
 #!/usr/bin/env bash
 # Deploy OBot (API + web + MySQL + proxy) on the GPU server, spec F-17 / §16.
-# Run from ~/obot/Obot-Server; ~/obot/Obot-client sits next to it (OBOT_CLIENT_DIR to change).
-# The model servers (obot-embed :8081, gemma :8080) run natively and are not touched here.
+# Run from ~/obot/Obot-Server with .env and db.env filled in; ~/obot/Obot-client sits next to it
+# (export OBOT_CLIENT_DIR to change). The model servers (obot-embed :8081, gemma :8080) run
+# natively and are not touched here.
 set -euo pipefail
-cd "$(dirname "$0")/.."
-CLIENT_DIR="${OBOT_CLIENT_DIR:-../Obot-client}"
 
-[ -f .env ] || { echo "deploy: .env is missing (copy .env.example and fill it in)"; exit 1; }
-[ -d "$CLIENT_DIR" ] || { echo "deploy: $CLIENT_DIR is missing (git clone Obot-client there)"; exit 1; }
+dump() {
+    docker compose ps || true
+    docker compose logs --tail 50 migrate api web proxy || true
+}
 
-for repo in . "$CLIENT_DIR"; do
-    git -C "$repo" pull --ff-only origin main
-done
+pull_main() {  # never fast-forward some other branch that happens to be checked out
+    local branch
+    branch="$(git -C "$1" rev-parse --abbrev-ref HEAD)"
+    [ "$branch" = main ] || { echo "deploy: $1 is on '$branch', switch it to main first"; exit 1; }
+    git -C "$1" pull --ff-only origin main
+}
 
-docker compose build
-docker compose up -d --remove-orphans  # migrate runs first; api waits for it
+main() {  # the whole body is read before `git pull` can rewrite this file
+    cd "$(dirname "$0")/.."
+    export OBOT_CLIENT_DIR="${OBOT_CLIENT_DIR:-../Obot-client}"
+    for f in .env db.env; do
+        [ -f "$f" ] || { echo "deploy: $f is missing (copy $f.example and fill it in)"; exit 1; }
+    done
+    [ -d "$OBOT_CLIENT_DIR" ] || { echo "deploy: $OBOT_CLIENT_DIR is missing (clone Obot-client)"; exit 1; }
 
-port="$(grep -E '^OBOT_HTTP_PORT=' .env | cut -d= -f2 || true)"
-for _ in $(seq 1 30); do
-    if curl -fsS "http://127.0.0.1:${port:-80}/api/v1/health" >/dev/null; then
-        echo "deploy: OK ($(git rev-parse --short HEAD) / $(git -C "$CLIENT_DIR" rev-parse --short HEAD))"
-        exit 0
-    fi
-    sleep 5
-done
-echo "deploy: /api/v1/health did not answer in 150 s"
-docker compose ps
-docker compose logs --tail 50 migrate api proxy
-exit 1
+    pull_main .
+    pull_main "$OBOT_CLIENT_DIR"
+
+    trap dump ERR
+    docker compose build
+    docker compose up -d --remove-orphans  # migrate runs first; api waits for it
+
+    # the port compose actually uses (.env or the shell), not a second guess at it
+    local port
+    port="$(docker compose config --format json \
+        | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["proxy"]["environment"]["OBOT_HTTP_PORT"])')"
+    for _ in $(seq 1 30); do
+        if curl -fsS "http://127.0.0.1:${port}/api/v1/health" >/dev/null; then
+            echo "deploy: OK ($(git rev-parse --short HEAD) / $(git -C "$OBOT_CLIENT_DIR" rev-parse --short HEAD))"
+            return 0
+        fi
+        sleep 5
+    done
+    echo "deploy: /api/v1/health did not answer in 150 s"
+    dump
+    exit 1
+}
+
+main "$@"

@@ -39,9 +39,7 @@ services:
 
   api:
     <<: *api
-    # one worker on purpose (F-17); loopback only, the proxy below is the way in
-    command: ["uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000", "--workers", "1",
-              "--proxy-headers", "--forwarded-allow-ips", "127.0.0.1"]
+    # the image CMD: one worker (F-17), loopback only; the proxy below is the way in
     depends_on:
       migrate:
         condition: service_completed_successfully
