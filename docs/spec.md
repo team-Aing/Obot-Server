@@ -653,7 +653,7 @@ Both login endpoints accept an optional `next` query param (a relative path only
 
 **`POST /github/webhook`** — GitHub App webhook. Verify `X-Hub-Signature-256` with `GITHUB_WEBHOOK_SECRET` (constant-time); invalid, missing, or no secret configured → 401 (fail closed). Body over 25 MB → 413; signed non-JSON → 400. Handle `pull_request` (closed/merged → §5.2), `installation` and `installation_repositories` (refresh the cached installation list). Idempotent by `X-GitHub-Delivery` id. Respond `204` quickly and process asynchronously.
 
-**`GET /github/app/setup?installation_id&setup_action`** — the App's "Setup URL" after install/update. Refresh the user's installations via `GET /user/installations`, then `302` back to the wizard (`next` or `/`).
+**`GET /github/app/setup?installation_id&setup_action`** — the App's "Setup URL" after install/update. Refresh the user's installations via `GET /user/installations`, then `302` back to the wizard: `next`, else `state` (GitHub returns the install link's `?state=`; the client sets it to the wizard path, e.g. `/bots/new/repo`), else `/`. Both must be a same-site path (`/` not followed by `/` or `\`). When returning to a path, `setup_action=install|update` is appended so the wizard can confirm the new repos. The client opens the install link in the same tab, so the wizard draft (kept per tab) survives the round trip.
 
 #### Settings ❌
 
