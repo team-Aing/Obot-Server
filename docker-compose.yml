@@ -10,6 +10,11 @@ x-api: &api
   build: .
   env_file: .env
   network_mode: host
+  # a crash here must never push the kernel into killing a model server. Peak use is about
+  # 2 parallel parses (LARGE_PARSES) x several hundred MB per MAX_UPLOAD_MB=50 file: on a small
+  # server lower MAX_UPLOAD_MB in .env rather than raising this
+  mem_limit: 1536m
+  memswap_limit: 1536m
   volumes:
     - storage:/app/storage  # uploaded documents and pipeline caches survive redeploys
   depends_on:
@@ -23,6 +28,7 @@ services:
     command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci",
               "--innodb-buffer-pool-size=128M", "--performance-schema=OFF"]
     mem_limit: 768m
+    memswap_limit: 768m
     env_file: db.env  # MySQL credentials, read by this container only (not by the API)
     ports:
       - "127.0.0.1:${MYSQL_PORT:-3306}:3306"  # the API (host network) reaches it here only
@@ -46,7 +52,6 @@ services:
     # because other services may already use 8000 on the shared server.
     command: ["uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "${OBOT_API_PORT:-8000}",
               "--workers", "1", "--proxy-headers", "--forwarded-allow-ips", "127.0.0.1"]
-    mem_limit: 1536m  # a crash here must never push the kernel into killing a model server
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -70,6 +75,7 @@ services:
       PORT: ${OBOT_WEB_PORT:-3000}
       API_INTERNAL_URL: http://127.0.0.1:${OBOT_API_PORT:-8000}  # server-side rendering skips the proxy
     mem_limit: 768m
+    memswap_limit: 768m
     depends_on:
       api:
         condition: service_healthy
@@ -83,6 +89,7 @@ services:
       OBOT_API_PORT: ${OBOT_API_PORT:-8000}
       OBOT_WEB_PORT: ${OBOT_WEB_PORT:-3000}
     mem_limit: 128m
+    memswap_limit: 128m
     volumes:
       - ./deploy/nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
     depends_on:

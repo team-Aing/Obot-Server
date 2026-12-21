@@ -27,6 +27,7 @@ USER app
 EXPOSE 8000
 # One worker on purpose: job concurrency limits, background tasks and the startup sweep are
 # per process (spec F-17). Safe defaults for a bare `docker run`: loopback only, trusting forwarded
-# headers from a local proxy only. docker-compose.yml runs it on the host network the same way.
+# headers from a local proxy only. docker-compose.yml overrides this to set the port
+# (OBOT_API_PORT); keep the two in step.
 CMD ["uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000", "--workers", "1", \
      "--proxy-headers", "--forwarded-allow-ips", "127.0.0.1"]
