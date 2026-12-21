@@ -20,17 +20,13 @@ services:
   db:
     image: mysql:8.0
     command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci"]
-    environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set in .env}
-      MYSQL_DATABASE: ${MYSQL_DATABASE:-obot}
-      MYSQL_USER: ${MYSQL_USER:-obot}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set in .env}
+    env_file: db.env  # MySQL credentials, read by this container only (not by the API)
     ports:
       - "127.0.0.1:${MYSQL_PORT:-3306}:3306"  # the API (host network) reaches it here only
     volumes:
       - db_data:/var/lib/mysql
     healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u root -p$$MYSQL_ROOT_PASSWORD"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]  # alive even if access is denied, so no password in `ps`
       interval: 10s
       timeout: 5s
       retries: 10

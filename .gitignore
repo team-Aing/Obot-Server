@@ -1,6 +1,7 @@
 # Secrets
 .env
 .env.*
+db.env
 !.env.example
 
 # Uploaded files and generated artifacts
