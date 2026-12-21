@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import keys
 from app.auth import current_user
 from app.db import get_session
-from app.errors import ApiError
+from app.errors import ApiError, GitHubUnreachable
 from app.models import GithubInstallation, User
 
 
@@ -81,6 +81,8 @@ class _RealGitHubPort:
         for inst_id in self._installation_ids:
             try:
                 return await self._app.get_installation_token(inst_id)
+            except GitHubUnreachable:
+                raise  # an outage, not "this installation has no access"
             except ApiError:
                 continue
         raise ApiError(502, "GITHUB_ERROR", "GitHub App 설치를 찾을 수 없어요")
@@ -97,6 +99,8 @@ class _RealGitHubPort:
                         private=data["private"],
                         can_push=data.get("permissions", {}).get("push", False),
                     )
+            except GitHubUnreachable:
+                raise  # an outage, not "this installation has no access"
             except ApiError:
                 continue
         return None

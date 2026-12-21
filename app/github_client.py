@@ -8,7 +8,7 @@ import httpx
 import jwt
 
 from app.config import get_settings
-from app.errors import ApiError
+from app.errors import ApiError, GitHubUnreachable
 from app.http import shared_http
 
 _GH_API = "https://api.github.com"
@@ -32,7 +32,7 @@ async def _send(method: str, url: str, **kw) -> httpx.Response:
     try:
         return await shared_http().request(method, url, **kw)
     except httpx.HTTPError:
-        raise ApiError(502, "GITHUB_ERROR", "GitHub에 연결하지 못했어요") from None
+        raise GitHubUnreachable() from None
 
 
 class GitHubAppClient:

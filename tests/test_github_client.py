@@ -29,3 +29,14 @@ async def test_network_failure_is_502(unreachable, call):
     with pytest.raises(ApiError) as e:
         await call(github_client.GitHubAppClient())
     assert e.value.status == 502 and e.value.code == "GITHUB_ERROR"
+
+
+async def test_outage_is_502_through_the_port_not_403(unreachable, monkeypatch):
+    from app import keys
+    from app.github_port import _RealGitHubPort
+
+    monkeypatch.setattr(github_client.GitHubAppClient, "_make_jwt", lambda self: "jwt")
+    port = _RealGitHubPort(keys.encrypt_value("tok"), [1, 2], github_client.GitHubAppClient())
+    with pytest.raises(ApiError) as e:
+        await port.get_repo("acme/shop")  # before: None, which callers turn into 403
+    assert e.value.status == 502 and e.value.message == "GitHub에 연결하지 못했어요"
