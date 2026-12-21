@@ -58,7 +58,7 @@ async def test_valid_tool_output_is_returned():
     assert result.config.doc_summary == "상품 목록"
     assert result.config_source == "claude"
     assert len(calls) == 1
-    assert calls[0]["tool_choice"] == {"type": "tool", "name": "fill_slots"}
+    assert calls[0]["tool_choice"] == {"type": "auto"}  # forced tool_choice is a 400 on Sonnet 5.5
     assert "config_source" not in calls[0]["tools"][0]["input_schema"]["properties"]
 
 
@@ -118,3 +118,11 @@ async def test_samples_cannot_close_the_delimiter():
     assert content.count("</samples>") == 1
     line = content.split("<samples>\n")[1].split("\n</samples>")[0]
     assert json.loads(line)["note"].startswith("</samples>")  # still the same data
+
+
+async def test_text_only_reply_is_retried_then_recovers():
+    # tool_choice is auto, so the model may answer in text once; the retry asks for the tool again
+    replies = iter([httpx.Response(200, json={"content": [{"type": "text", "text": "ok"}]})])
+    result, calls = await _fill(lambda r: next(replies, None) or _tool_reply(_valid()))
+    assert result.config_source == "claude"
+    assert len(calls) == 2
