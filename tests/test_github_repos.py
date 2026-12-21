@@ -377,6 +377,15 @@ async def test_app_setup_returns_to_state_with_setup_action(setup_app, db, clien
     assert r.headers["location"] == "/bots/new/repo?setup_action=install"
 
 
+async def test_app_setup_next_wins_over_state_and_joins_query(setup_app, db, client):
+    app, fake_a = setup_app
+    user = await _make_gh_user(db, with_installation=False)
+    si = await sign_in(db, client, user)
+    params = {"setup_action": "update", "next": "/settings?tab=github", "state": "/bots/new/repo"}
+    r = await si.client.get("/github/app/setup", params=params, follow_redirects=False)
+    assert r.headers["location"] == "/settings?tab=github&setup_action=update"
+
+
 async def test_app_setup_ignores_unsafe_state(setup_app, db, client):
     app, fake_a = setup_app
     user = await _make_gh_user(db, with_installation=False)
