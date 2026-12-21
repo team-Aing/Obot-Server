@@ -58,7 +58,7 @@ async def test_valid_tool_output_is_returned():
     assert result.config.doc_summary == "상품 목록"
     assert result.config_source == "claude"
     assert len(calls) == 1
-    assert calls[0]["tool_choice"] == {"type": "tool", "name": "fill_slots"}
+    assert calls[0]["tool_choice"] == {"type": "auto"}  # forced tool_choice is a 400 on Sonnet 5.5
     assert "config_source" not in calls[0]["tools"][0]["input_schema"]["properties"]
 
 
