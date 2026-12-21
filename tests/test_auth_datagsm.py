@@ -131,6 +131,14 @@ async def test_datagsm_login_backslash_next_is_400(dgsm_client):
 # ── Callback ───────────────────────────────────────────────────────────────────
 
 
+async def test_datagsm_callback_error_param_is_400(dgsm_client):
+    r = await dgsm_client.get(
+        "/auth/datagsm/callback?error=access_denied&state=anything", follow_redirects=False
+    )
+    assert r.status_code == 400
+    assert r.json()["error"]["code"] == "DATAGSM_ERROR"
+
+
 async def test_datagsm_callback_invalid_state_is_400(dgsm_client):
     r = await dgsm_client.get("/auth/datagsm/callback?code=abc&state=bogus", follow_redirects=False)
     assert r.status_code == 400
