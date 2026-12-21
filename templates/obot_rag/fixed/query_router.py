@@ -9,8 +9,10 @@ from . import embed_client
 from .llm import LLMError, strip_code_fence
 from .retriever import query_group
 
-# shortcut: margin not yet measured on real obot-embed scores; calibrate it on the GPU server
-SKIP_MARGIN = 0.1
+# measured on obot-embed with the sample FAQ (2026-12-21): aggregate questions scored at most
+# +0.006, clear searches up to +0.20; 0.05 skips about 40% of searches with a 0.044 safety gap.
+# shortcut: one dataset, 20 questions; re-measure when the embedding model changes
+SKIP_MARGIN = 0.05
 _KEYS = ("search_examples", "aggregate_examples")
 # (doc slug, key) -> normalized example embeddings. Check-then-set from threadpool handlers: two
 # first requests may both embed the examples, which is harmless
