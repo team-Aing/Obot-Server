@@ -11,6 +11,7 @@ import logging
 import httpx
 from pydantic import ValidationError
 
+from app import claude_usage
 from app.config import get_settings
 from app.documents.schema import DocSchema
 from app.pipeline import retry
@@ -78,18 +79,21 @@ async def post_messages(
     body: dict,
     *,
     label: str,
+    purpose: claude_usage.Purpose,
     http_timeout: float = 120,
     retries: int = retry.RETRIES,
 ) -> dict:
-    """One Messages API call with OBot's key; `body` gets the configured model if it has none."""
+    """One Messages API call with OBot's key; `body` gets the configured model if it has none.
+    The response's token usage is recorded under `purpose` (F-16)."""
     cfg = get_settings()
+    body = {"model": cfg.obot_fill_model} | body
     if not cfg.anthropic_api_key:
         raise LlmError("서버에 Claude 키가 설정되지 않았어요")
     headers = {"x-api-key": cfg.anthropic_api_key, "anthropic-version": API_VERSION}
     r = await retry.send(
         lambda: client.post(
             API_URL,
-            json={"model": cfg.obot_fill_model} | body,
+            json=body,
             headers=headers,
             timeout=http_timeout,
         ),
@@ -100,9 +104,12 @@ async def post_messages(
     if r is None:
         raise LlmError("Claude 호출에 실패했어요. 잠시 뒤 다시 시도해 주세요")
     try:
-        return r.json()
+        response = r.json()
     except ValueError:
         raise LlmError("Claude 응답을 읽지 못했어요") from None
+    if isinstance(response, dict):
+        await claude_usage.record(body["model"], purpose, response)
+    return response
 
 
 async def _call(client: httpx.AsyncClient, messages: list[dict]) -> dict:
@@ -113,7 +120,7 @@ async def _call(client: httpx.AsyncClient, messages: list[dict]) -> dict:
         "tools": [{"name": TOOL, "description": "Template slots", "input_schema": _tool_schema()}],
         "tool_choice": {"type": "tool", "name": TOOL},
     }
-    return await post_messages(client, body, label="claude fill")
+    return await post_messages(client, body, label="claude fill", purpose="fill")
 
 
 def _tool_input(response: dict) -> dict:
