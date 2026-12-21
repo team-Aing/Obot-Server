@@ -366,6 +366,26 @@ async def test_app_setup_redirects_to_next(setup_app, db, client):
     assert r.headers["location"] == "/wizard"
 
 
+async def test_app_setup_returns_to_state_with_setup_action(setup_app, db, client):
+    """GitHub echoes the install link's `state`: back to the wizard step, not the home page."""
+    app, fake_a = setup_app
+    user = await _make_gh_user(db, with_installation=False)
+    si = await sign_in(db, client, user)
+    params = {"installation_id": 202, "setup_action": "install", "state": "/bots/new/repo"}
+    r = await si.client.get("/github/app/setup", params=params, follow_redirects=False)
+    assert r.status_code == 302
+    assert r.headers["location"] == "/bots/new/repo?setup_action=install"
+
+
+async def test_app_setup_ignores_unsafe_state(setup_app, db, client):
+    app, fake_a = setup_app
+    user = await _make_gh_user(db, with_installation=False)
+    si = await sign_in(db, client, user)
+    params = {"setup_action": "install", "state": "//evil.com"}
+    r = await si.client.get("/github/app/setup", params=params, follow_redirects=False)
+    assert r.headers["location"] == "/"
+
+
 async def test_app_setup_redirects_to_root_by_default(setup_app, db, client):
     """Redirects to / when no `next` param."""
     app, _ = setup_app
