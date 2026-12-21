@@ -1,12 +1,8 @@
 # One origin for the browser: the web client at /, the API at /api/v1 (prefix stripped, spec
 # F-17). Generated chatbots reach /api/v1/embed/v1 and /api/v1/llm/v1 here too (OBOT_PUBLIC_URL).
 # TLS is terminated in front of this (the school gateway or a host proxy): session cookies are
-# Secure, so login only works over HTTPS.
-
-map $http_x_forwarded_proto $forwarded_proto {
-    default $http_x_forwarded_proto;
-    ""      $scheme;
-}
+# Secure, so login only works over HTTPS. The scheme is therefore always https, and client-sent
+# X-Forwarded-* headers are replaced, never passed on: uvicorn trusts whatever this proxy sends.
 
 server {
     listen ${OBOT_HTTP_PORT};
@@ -17,8 +13,9 @@ server {
 
     proxy_http_version 1.1;
     proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-Proto $forwarded_proto;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    absolute_redirect off;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $remote_addr;
 
     location /api/v1/ {
         proxy_pass http://127.0.0.1:8000/;  # trailing slash strips /api/v1
