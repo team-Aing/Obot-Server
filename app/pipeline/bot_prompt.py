@@ -66,7 +66,12 @@ async def draft(
     }
     async with DRAFTS:
         response = await post_messages(
-            client, body, label="claude prompt draft", http_timeout=HTTP_TIMEOUT, retries=1
+            client,
+            body,
+            label="claude prompt draft",
+            purpose="prompt_draft",
+            http_timeout=HTTP_TIMEOUT,
+            retries=1,
         )
     text = _text(response)
     if not text:

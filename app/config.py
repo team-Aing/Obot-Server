@@ -55,6 +55,12 @@ class Settings:
     obot_fill_model: str = field(
         default_factory=lambda: os.environ.get("OBOT_FILL_MODEL", "claude-sonnet-5-5")
     )
+    # shown next to the month's estimated Claude cost on the admin page; empty = no budget (F-16)
+    claude_monthly_budget_usd: float | None = field(
+        default_factory=lambda: (
+            float(v) if (v := os.environ.get("OBOT_CLAUDE_MONTHLY_BUDGET_USD")) else None
+        )
+    )
     obot_embed_server_url: str = field(
         default_factory=lambda: os.environ.get("OBOT_EMBED_SERVER_URL", "").rstrip("/")
     )

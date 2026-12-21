@@ -221,6 +221,20 @@ class UsageRecord(Base):
     tokens: Mapped[int] = mapped_column(BigInteger, default=0)
 
 
+class ClaudeUsage(Base):
+    """OBot's own Claude calls per day, model and purpose (F-16): token counts only."""
+
+    __tablename__ = "claude_usage"
+    __table_args__ = TABLE_ARGS
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    model: Mapped[str] = mapped_column(String(64), primary_key=True)
+    purpose: Mapped[str] = mapped_column(String(16), primary_key=True)  # fill | prompt_draft
+    requests: Mapped[int] = mapped_column(BigInteger, default=0)
+    input_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
+    output_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
+
+
 class OAuthState(Base):
     """Short-lived server-side state for OAuth flows (§4.2). Deleted on consume."""
 

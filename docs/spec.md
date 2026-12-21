@@ -145,6 +145,7 @@ User 1─1 UserSettings
 | **PullRequest** | `pr_id`, `rag_id`, `type` (`create`/`update`/`bot`), `bot_id?`, `status`, `number?`, `url?`, `branch`, `progress {step, done, total}`, `files[]`, `mergeable?`, `error?` |
 | **ApiKey** | `key_id`, `rag_id`, `env_name` (`OBOT_EMBED_KEY`), `prefix`, encrypted key value, `created_at`, `revoked_at?` |
 | **UsageRecord** | `key_id`, date, `requests`, `tokens` |
+| **ClaudeUsage** | date, `model`, `purpose` (`fill`/`prompt_draft`), `requests`, `input_tokens`, `output_tokens` — OBot's own Claude spend; token counts only, never prompt or response text |
 | **GithubInstallation** | `installation_id`, `user_id`, `account`, `repo_count` |
 | **UserSettings** | `default_embedding`, `default_llm`, `pr_branch`, `theme` |
 
@@ -310,6 +311,8 @@ See §9 for the exact file set and rules.
 ### F-16 Admin dashboard ✅
 - `GET /admin/stats?period=7d|30d|all` (default `30d`): users, rags, documents, bots, pull_requests created in the period, and embedding_tokens used in it. Unknown period → 400.
 - `GET /admin/recent?limit` (default 10, 1–50): newest RAGs (user, document count, mode) and bots (user, RAG name). `user` is the GitHub login, or the name for DataGSM-only accounts; a draft RAG's `name` may be `null`.
+- `GET /admin/claude-usage?period=7d|30d|all` (default `30d`): OBot's own Claude calls (slot fill, prompt drafts) in the period — requests, input/output tokens and an **estimated** cost in USD, in total, per purpose and per day (oldest first, days with no calls left out). Also the current UTC month's estimated cost and the monthly budget (`OBOT_CLAUDE_MONTHLY_BUDGET_USD`, `null` when unset). Cost = tokens × the model's list price per million tokens (USD; Sonnet 5.5 $2 in / $10 out); a model with no known price counts 0 and is listed in `unpriced_models`. The real bill and the remaining credit are only in the Anthropic Console: the admin page says so next to the numbers. Unknown period → 400.
+  - Every Messages API response OBot gets back is counted from its `usage` field, so a slot-fill validation retry counts as its own request; failed HTTP attempts carry no usage and add nothing. Recording never fails the Claude call: a DB error is logged and the call goes on.
 - Non-admin → 403.
 
 ### F-17 Deployment ✅
@@ -405,6 +408,7 @@ Task: **1** = Lee Geonwoo (이건우), **2** = Shin Mingi (신민기). See §14 
 | 42 | GET | `/health` | F-17 | public | ✅ | 2 |
 | 43 | POST | `/rags/{rag_id}/llm-key` | F-10 | user | ✅ | 1 |
 | 44 | POST | `/llm/v1/chat/completions` | F-15a | llm key | ✅ | 1 |
+| 45 | GET | `/admin/claude-usage` | F-16 | admin | ✅ | 1 |
 
 ### 7.3 Endpoint details
 
@@ -614,6 +618,16 @@ Both login endpoints accept an optional `next` query param (a relative path only
 ```json
 {"period":"30d","users":120,"rags":85,"documents":240,"bots":60,"pull_requests":95,"embedding_tokens":812000}
 ```
+
+**`GET /admin/claude-usage?period=7d|30d|all`**
+```json
+{"period":"30d","requests":42,"input_tokens":310000,"output_tokens":52000,"estimated_cost_usd":1.14,
+ "by_purpose":[{"purpose":"fill","requests":38,"input_tokens":300000,"output_tokens":48000,"estimated_cost_usd":1.08}],
+ "daily":[{"day":"2026-12-20","requests":5,"input_tokens":40000,"output_tokens":6000,"estimated_cost_usd":0.14}],
+ "month":{"estimated_cost_usd":0.92,"budget_usd":20.0},
+ "unpriced_models":[]}
+```
+`by_purpose` lists only purposes with calls. Costs are rounded to cents.
 
 **`GET /admin/recent?limit`**
 ```json
