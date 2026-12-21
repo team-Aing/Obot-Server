@@ -99,6 +99,11 @@ async def test_login_invalid_next_is_400(gh_client):
     assert r.status_code == 400
 
 
+async def test_login_backslash_next_is_400(gh_client):
+    r = await gh_client.get("/auth/github/login?next=/\\evil.com", follow_redirects=False)
+    assert r.status_code == 400
+
+
 async def test_login_root_next_accepted(gh_client):
     r = await gh_client.get("/auth/github/login?next=/", follow_redirects=False)
     assert r.status_code == 302

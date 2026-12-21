@@ -72,3 +72,7 @@ def read_schema(directory: Path) -> DocSchema:
 
 def remove_doc(rag_id: str, doc_id: str) -> None:
     shutil.rmtree(doc_dir(rag_id, doc_id), ignore_errors=True)
+
+
+def remove_rag(rag_id: str) -> None:
+    shutil.rmtree(get_settings().storage_dir / rag_id, ignore_errors=True)

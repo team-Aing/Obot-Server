@@ -5,8 +5,8 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI
-from fastapi.responses import JSONResponse
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy import delete, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -73,8 +73,28 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     await shared_http().aclose()
 
 
+_SECURITY_HEADERS = {
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Permissions-Policy": "geolocation=(), camera=(), microphone=()",
+}
+
+
+async def _security_headers_middleware(request: Request, call_next) -> Response:
+    response = await call_next(request)
+    for header, value in _SECURITY_HEADERS.items():
+        response.headers.setdefault(header, value)
+    return response
+
+
 def create_app() -> FastAPI:
-    app = FastAPI(title="OBot Server", lifespan=lifespan)
+    cfg = get_settings()
+    docs_url = "/docs" if cfg.docs_enabled else None
+    redoc_url = "/redoc" if cfg.docs_enabled else None
+    app = FastAPI(title="OBot Server", lifespan=lifespan, docs_url=docs_url, redoc_url=redoc_url)
+    app.middleware("http")(_security_headers_middleware)
     install_error_handlers(app)
     app.include_router(auth_router)
     app.include_router(users_router)
