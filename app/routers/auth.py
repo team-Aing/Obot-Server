@@ -217,7 +217,7 @@ async def datagsm_login(
                 "client_id": cfg.datagsm_client_id,
                 "redirect_uri": redirect_uri,
                 "response_type": "code",
-                "scope": "openid profile",
+                "scope": "openid datagsm:account_read datagsm:student_read",
                 "state": raw,
                 "code_challenge": code_challenge,
                 "code_challenge_method": "S256",

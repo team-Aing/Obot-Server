@@ -106,6 +106,13 @@ async def test_datagsm_login_includes_code_challenge(dgsm_client):
     assert "code_challenge_method=S256" in r.headers["location"]
 
 
+async def test_datagsm_login_includes_correct_scopes(dgsm_client):
+    r = await dgsm_client.get("/auth/datagsm/login", follow_redirects=False)
+    loc = r.headers["location"]
+    assert "datagsm%3Aaccount_read" in loc
+    assert "datagsm%3Astudent_read" in loc
+
+
 async def test_datagsm_login_valid_next_accepted(dgsm_client):
     r = await dgsm_client.get("/auth/datagsm/login?next=/dashboard", follow_redirects=False)
     assert r.status_code == 302
