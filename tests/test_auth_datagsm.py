@@ -116,6 +116,11 @@ async def test_datagsm_login_invalid_next_is_400(dgsm_client):
     assert r.status_code == 400
 
 
+async def test_datagsm_login_backslash_next_is_400(dgsm_client):
+    r = await dgsm_client.get("/auth/datagsm/login?next=/\\evil.com", follow_redirects=False)
+    assert r.status_code == 400
+
+
 # ── Callback ───────────────────────────────────────────────────────────────────
 
 

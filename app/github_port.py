@@ -104,12 +104,17 @@ class _RealGitHubPort:
         if inst_data is None:
             return None
         # Use the user's personal token to get *their* actual push permission.
-        user_data = await self._app.get_repo(full_name, self._token)
+        # Fall back to App-installation permissions when the user token cannot reach the repo
+        # (expired, revoked, or private repo not visible to the personal token).
+        try:
+            user_data = await self._app.get_repo(full_name, self._token)
+        except (ApiError, GitHubUnreachable):
+            user_data = inst_data
         return RepoInfo(
             id=inst_data["id"],
             full_name=inst_data["full_name"],
             private=inst_data["private"],
-            can_push=(user_data or {}).get("permissions", {}).get("push", False),
+            can_push=(user_data or inst_data).get("permissions", {}).get("push", False),
         )
 
     async def branch_exists(self, full_name: str, branch: str) -> bool:

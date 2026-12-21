@@ -111,6 +111,36 @@ async def test_get_repo_tries_all_installations():
     port = _make_port(fake, installation_ids=[1, 2, 3])
     result = await port.get_repo("acme/shop")
     assert result is not None
+    # First call uses installation token; final call uses the user's personal token.
+    assert seen_tokens[0] == "tok_1"
+    assert seen_tokens[-1] == "user_token"
+
+
+async def test_get_repo_falls_back_to_inst_permissions_when_user_token_fails():
+    """If the user's personal token cannot reach the repo, App-level permissions are used."""
+    from app.errors import ApiError
+
+    fake = _FakeApp()
+    fake.repos["acme/shop"] = {
+        "id": 101,
+        "full_name": "acme/shop",
+        "private": True,
+        "permissions": {"push": True},
+    }
+    orig_get_repo = fake.get_repo
+
+    _USER_TOK = "user_token"  # noqa: S105
+
+    async def _user_token_fails(full_name: str, token: str) -> dict | None:
+        if token == _USER_TOK:
+            raise ApiError(502, "GITHUB_ERROR", "token expired")
+        return await orig_get_repo(full_name, token)
+
+    fake.get_repo = _user_token_fails  # type: ignore[method-assign]
+    port = _make_port(fake)
+    result = await port.get_repo("acme/shop")
+    assert result is not None
+    assert result.can_push is True  # falls back to App-level push=True
 
 
 # ── branch_exists ──────────────────────────────────────────────────────────────
