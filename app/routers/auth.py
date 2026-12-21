@@ -37,6 +37,12 @@ def _pkce_challenge(verifier: str) -> str:
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
 
 
+def _callback_base(request: Request) -> str:
+    """Return the base URL for OAuth callbacks, preferring OBOT_PUBLIC_URL when set."""
+    pub = get_settings().obot_public_url
+    return pub if pub else str(request.base_url).rstrip("/")
+
+
 async def get_github_http() -> AsyncIterator[httpx.AsyncClient]:
     async with httpx.AsyncClient() as client:
         yield client
@@ -76,11 +82,14 @@ async def github_login(
 
 @router.get("/github/callback")
 async def github_callback(
-    code: str = Query(...),
     state: str = Query(...),
+    code: str | None = Query(None),
+    error: str | None = Query(None),
     db: AsyncSession = Depends(get_session),
     github_http: httpx.AsyncClient = Depends(get_github_http),
 ) -> RedirectResponse:
+    if error or not code:
+        raise ApiError(400, "GITHUB_ERROR", "GitHub 인증에 실패했어요")
     state_row = await consume_state(db, state, "github")
     cfg = get_settings()
 
@@ -208,7 +217,7 @@ async def datagsm_login(
     code_verifier = _derive_code_verifier(raw)
     code_challenge = _pkce_challenge(code_verifier)
     cfg = get_settings()
-    redirect_uri = str(request.base_url).rstrip("/") + "/auth/datagsm/callback"
+    redirect_uri = _callback_base(request) + "/auth/datagsm/callback"
     url = (
         cfg.datagsm_auth_url
         + "?"
@@ -230,15 +239,18 @@ async def datagsm_login(
 @router.get("/datagsm/callback")
 async def datagsm_callback(
     request: Request,
-    code: str = Query(...),
     state: str = Query(...),
+    code: str | None = Query(None),
+    error: str | None = Query(None),
     db: AsyncSession = Depends(get_session),
     datagsm_http: httpx.AsyncClient = Depends(get_datagsm_http),
 ) -> RedirectResponse:
+    if error or not code:
+        raise ApiError(400, "DATAGSM_ERROR", "DataGSM 인증에 실패했어요")
     state_row = await consume_state(db, state, "datagsm")
     code_verifier = _derive_code_verifier(state)
     cfg = get_settings()
-    redirect_uri = str(request.base_url).rstrip("/") + "/auth/datagsm/callback"
+    redirect_uri = _callback_base(request) + "/auth/datagsm/callback"
 
     # Exchange code for access token
     exchange_failed = "DataGSM 토큰 교환에 실패했어요"
