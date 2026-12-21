@@ -1,11 +1,13 @@
 """F-16 Claude usage: every Messages API response is counted; GET /admin/claude-usage."""
 
+import asyncio
 import json
 from datetime import date, datetime
 
 import httpx
 import pytest
 from sqlalchemy import select
+from sqlalchemy.dialects import mysql
 
 from app import claude_usage
 from app.config import get_settings
@@ -15,11 +17,13 @@ from app.pipeline import claude_fill
 from app.routers import admin
 from app.templating import default_slots
 
+WRITE = claude_usage._write  # the real writer, before conftest swaps it out
 FAKE_KEY = "fake-claude-key"  # noqa: S105  never a real key
 
 
 @pytest.fixture(autouse=True)
 def use_test_db(monkeypatch, sessionmaker):
+    monkeypatch.setattr(claude_usage, "_write", WRITE)  # undo conftest's no_claude_usage_db
     monkeypatch.setattr(claude_usage, "get_db_factory", lambda: sessionmaker)
 
 
@@ -67,7 +71,7 @@ async def test_slot_fill_records_its_claude_tokens(db, monkeypatch):
         return httpx.Response(
             200,
             json={
-                "model": "claude-sonnet-5-5",
+                "model": "claude-sonnet-5-5-20260401",  # responses name a dated snapshot
                 "content": [{"type": "tool_use", "name": "fill_slots", "input": slots}],
                 "usage": {"input_tokens": 1500, "output_tokens": 400},
             },
@@ -77,6 +81,22 @@ async def test_slot_fill_records_its_claude_tokens(db, monkeypatch):
         await claude_fill.fill("상품", "p.csv", analyze(records), records, client)
     get_settings.cache_clear()
     assert await _rows(db) == [("claude-sonnet-5-5", "fill", 1, 1500, 400)]
+
+
+async def test_a_slow_db_does_not_hold_up_the_call(monkeypatch):
+    async def slow(*_args):
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(claude_usage, "_write", slow)
+    monkeypatch.setattr(claude_usage, "RECORD_TIMEOUT", 0.05)
+    usage = {"usage": {"input_tokens": 1, "output_tokens": 1}}
+    await asyncio.wait_for(claude_usage.record("m", "fill", usage), timeout=1)
+
+
+def test_mysql_upsert_adds_to_the_stored_row():
+    sql = str(claude_usage._upsert("mysql", "m", "fill", 5, 7).compile(dialect=mysql.dialect()))
+    assert "ON DUPLICATE KEY UPDATE" in sql
+    assert "requests = (claude_usage.requests + %s)" in sql
 
 
 # --- GET /admin/claude-usage -------------------------------------------------------------

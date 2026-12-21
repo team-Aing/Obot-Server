@@ -108,7 +108,7 @@ async def post_messages(
     except ValueError:
         raise LlmError("Claude 응답을 읽지 못했어요") from None
     if isinstance(response, dict):
-        await claude_usage.record(str(response.get("model") or body["model"]), purpose, response)
+        await claude_usage.record(body["model"], purpose, response)
     return response
 
 

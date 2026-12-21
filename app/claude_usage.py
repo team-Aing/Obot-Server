@@ -1,6 +1,7 @@
 """OBot's own Claude spend (spec F-16): token counts per day, model and purpose, and the
 estimated cost. Only numbers are stored, never prompt or response text."""
 
+import asyncio
 import logging
 from typing import Literal
 
@@ -12,6 +13,8 @@ from app.db import get_sessionmaker
 from app.models import ClaudeUsage, utcnow
 
 log = logging.getLogger(__name__)
+
+RECORD_TIMEOUT = 2.0  # seconds; a slow DB must not hold up the Claude call it measures
 
 Purpose = Literal["fill", "prompt_draft"]
 
@@ -62,8 +65,9 @@ def _count(usage: dict, key: str) -> int:
 
 
 async def record(model: str, purpose: Purpose, response: dict) -> None:
-    """Add one Messages API response's `usage` to today's row. Never raises: losing a count
-    must not fail the Claude call it measures."""
+    """Add one Messages API response's `usage` to today's row under `model`, the model OBot
+    asked for (a response may name a dated snapshot that PRICES does not list). Never raises:
+    losing a count must not fail the Claude call it measures."""
     usage = response.get("usage")
     if not isinstance(usage, dict):
         return
@@ -74,9 +78,15 @@ async def record(model: str, purpose: Purpose, response: dict) -> None:
     )
     output_tokens = _count(usage, "output_tokens")
     try:
-        async with get_db_factory()() as db:
-            dialect = db.bind.dialect.name
-            await db.execute(_upsert(dialect, model, purpose, input_tokens, output_tokens))
-            await db.commit()
+        await asyncio.wait_for(
+            _write(model, purpose, input_tokens, output_tokens), timeout=RECORD_TIMEOUT
+        )
     except Exception:  # noqa: BLE001 — accounting only; the call already succeeded
         log.warning("claude usage not recorded (%s)", purpose, exc_info=True)
+
+
+async def _write(model: str, purpose: Purpose, input_tokens: int, output_tokens: int) -> None:
+    async with get_db_factory()() as db:
+        dialect = db.bind.dialect.name
+        await db.execute(_upsert(dialect, model, purpose, input_tokens, output_tokens))
+        await db.commit()

@@ -21,6 +21,18 @@ pytest_plugins = ["tests.pipeline_fixtures"]
 
 
 @pytest.fixture(autouse=True)
+def no_claude_usage_db(monkeypatch):
+    """Claude usage recording never reaches a real DB from tests (§11); tests that check it
+    point `get_db_factory` at the test sessionmaker."""
+    from app import claude_usage
+
+    async def skip(*_args) -> None:
+        return None
+
+    monkeypatch.setattr(claude_usage, "_write", skip)
+
+
+@pytest.fixture(autouse=True)
 def key_encryption_key(monkeypatch):
     """Fresh Fernet master key per test (F-10); never a real secret."""
     from cryptography.fernet import Fernet
