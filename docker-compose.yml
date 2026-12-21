@@ -19,7 +19,10 @@ x-api: &api
 services:
   db:
     image: mysql:8.0
-    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci"]
+    # small footprint: the GPU server's RAM is mostly the model servers'
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci",
+              "--innodb-buffer-pool-size=128M", "--performance-schema=OFF"]
+    mem_limit: 768m
     env_file: db.env  # MySQL credentials, read by this container only (not by the API)
     ports:
       - "127.0.0.1:${MYSQL_PORT:-3306}:3306"  # the API (host network) reaches it here only
@@ -39,12 +42,16 @@ services:
 
   api:
     <<: *api
-    # the image CMD: one worker (F-17), loopback only; the proxy below is the way in
+    # one worker (F-17), loopback only; the proxy below is the way in. The port is configurable
+    # because other services may already use 8000 on the shared server.
+    command: ["uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "${OBOT_API_PORT:-8000}",
+              "--workers", "1", "--proxy-headers", "--forwarded-allow-ips", "127.0.0.1"]
+    mem_limit: 1536m  # a crash here must never push the kernel into killing a model server
     depends_on:
       migrate:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${OBOT_API_PORT:-8000}/health')"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -60,8 +67,9 @@ services:
     network_mode: host
     environment:
       HOSTNAME: 127.0.0.1
-      PORT: "3000"
-      API_INTERNAL_URL: http://127.0.0.1:8000  # server-side rendering skips the proxy
+      PORT: ${OBOT_WEB_PORT:-3000}
+      API_INTERNAL_URL: http://127.0.0.1:${OBOT_API_PORT:-8000}  # server-side rendering skips the proxy
+    mem_limit: 768m
     depends_on:
       api:
         condition: service_healthy
@@ -72,6 +80,9 @@ services:
     network_mode: host
     environment:
       OBOT_HTTP_PORT: ${OBOT_HTTP_PORT:-80}
+      OBOT_API_PORT: ${OBOT_API_PORT:-8000}
+      OBOT_WEB_PORT: ${OBOT_WEB_PORT:-3000}
+    mem_limit: 128m
     volumes:
       - ./deploy/nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
     depends_on:
