@@ -59,6 +59,27 @@ def test_csv_extra_cells_invalid(tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("fmt", "text", "name"),
+    [
+        ("csv", "가격,이름,가격\n1,a,2\n", "열 이름이 겹쳐요: ‘가격’"),
+        ("json", '[{"a": {"b": 1}, "a.b": 2}]', "필드 이름이 겹쳐요: ‘a.b’"),
+        ("jsonl", '{"a": 1, "a": 2}\n', "필드 이름이 겹쳐요: ‘a’"),
+        ("csv", "a,,\n1,2,\n", "이름이 없는 열"),
+    ],
+)
+def test_data_that_would_be_lost_is_rejected(tmp_path, fmt, text, name):
+    with pytest.raises(ParseError, match=name):
+        parse_file(_write(tmp_path, f"a.{fmt}", text), fmt)
+
+
+def test_csv_empty_unnamed_columns_are_dropped(tmp_path):
+    path = _write(tmp_path, "a.csv", "a,b,,\n1,x,,\n2\n")
+    assert parse_file(path, "csv") == [{"a": 1, "b": "x"}, {"a": 2, "b": None}]
+    one = _write(tmp_path, "b.csv", ",a\n0,x\n")  # pandas index column: kept as before
+    assert parse_file(one, "csv") == [{"": 0, "a": "x"}]
+
+
+@pytest.mark.parametrize(
     ("name", "fmt", "text"),
     [("a.json", "json", "[]"), ("a.csv", "csv", "a,b\n"), ("a.jsonl", "jsonl", "\n\n")],
 )

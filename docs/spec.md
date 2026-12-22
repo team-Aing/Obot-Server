@@ -19,7 +19,7 @@
 Core principles:
 
 - **Keys never go into PRs.** Only key *names* are written to `.env.example`.
-- **Claude / GPT keys never reach OBot.** With `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, answer generation runs inside the user's service with the user's own key. Choosing the OBot LLM (`OBOT_LLM_KEY`, §9.3) is the one opt-in case where questions and retrieved context are sent to OBot for generation.
+- **Claude / GPT / Gemini keys never reach OBot.** With `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY`, answer generation runs inside the user's service with the user's own key. Choosing the OBot LLM (`OBOT_LLM_KEY`, §9.3) is the one opt-in case where questions and retrieved context are sent to OBot for generation.
 - **Minimal footprint on user code.** The only edits to existing user files are 2 router lines in the FastAPI app file, dependency additions, missing key names in `.env.example`, the `*.npy` lines in `.gitattributes` (`obot` mode), and the `.obot_cache/` entry in `.gitignore` (`user` mode), all idempotent (§9). If no FastAPI app is found, the router file is not touched.
 - **Outbound calls from the generated chatbot:** embedding (OBot or the user's endpoint) and the answer LLM the user configured (Claude, GPT, or the OBot LLM). Nothing else.
 
@@ -48,7 +48,7 @@ Core principles:
 | **Bot** | A system prompt + a selected subset of documents from one RAG. Id `bot_*`. |
 | **Embedding mode** | `obot` (OBot-hosted embedding, free, key issued per RAG) or `user` (user's own OpenAI-compatible embedding API, OBot never sees the key). |
 | **OBot embed key** | Per-RAG key `obk_live_...` that authorizes calls to the OBot embedding API. Env var `OBOT_EMBED_KEY`. |
-| **Answer LLM** | LLM used by the generated code to answer. One of Claude (`ANTHROPIC_API_KEY`), GPT (`OPENAI_API_KEY`), OBot LLM (`OBOT_LLM_KEY`). |
+| **Answer LLM** | LLM used by the generated code to answer. One of Claude (`ANTHROPIC_API_KEY`), GPT (`OPENAI_API_KEY`), Gemini (`GEMINI_API_KEY`), OBot LLM (`OBOT_LLM_KEY`). |
 | **Target** | Repo + base branch (receives the PR) + head branch (OBot creates it) + `auto_router` flag. |
 | **Change PR** | A PR that syncs document add/replace/delete/rename to the repo (`type: update`). |
 | **Bot PR** | A PR that only adds/updates bot prompt files (`type: bot`). |
@@ -202,7 +202,7 @@ Static content served by the web client. Server: no work beyond auth endpoints.
 ### F-02 Login — GitHub & DataGSM ✅
 - AC1: `GET /auth/github/login` redirects to the GitHub App's user authorization page with a random `state` stored server-side. `GET /auth/datagsm/login` does the same for DataGSM.
 - AC2: Callback with invalid/missing `state` or `code` → 400, no session.
-- AC3: First login (either provider) creates a User with `is_new=true` and redirects to `/welcome`; returning user redirects to `/`.
+- AC3: First login (either provider) creates a User with `is_new=true` and redirects to `/welcome`; returning user redirects to `/` and `is_new` becomes `false`.
 - AC4: Logout deletes the session (204). RAGs and bots remain.
 - AC5: Login while signed in links the identity to the current account and redirects back (`/` or the `next` URL). Identity already linked elsewhere → 409, nothing changes.
 - AC6: A DataGSM-only user gets `github_connected: false` from `GET /users/me` and `GET /github/repos`. `PUT /rags/{id}/target` and PR creation return 403 until GitHub is linked.
@@ -232,7 +232,7 @@ Static content served by the web client. Server: no work beyond auth endpoints.
 
 ### F-06 RAG wizard ③ — repo & branch ✅
 - `GET /github/repos` lists repos accessible through the user's GitHub App installations: `full_name`, `default_branch`, `private`, `language`, `fastapi_app` (path or `null`), `pushed_at`, `recently_used`. Recently used first. Supports `page`, `q`. No repos → `repos: []` + `install_url`. No linked GitHub identity, or a stored GitHub user token that GitHub rejects (expired/revoked, 401) → `repos: []`, `github_connected: false`, `connect_url` (the client sends the user to log in again).
-- FastAPI detection: find the file that instantiates `FastAPI()` (e.g. `app/main.py`). `null` if not found.
+- FastAPI detection: find the file with an `app = FastAPI()` statement (e.g. `app/main.py`) that the router lines can follow: at module level first, else inside a function such as `create_app()`. `null` if there is none (also for `return FastAPI()`, which leaves no variable to edit).
 - `GET /github/repos/{owner}/{repo}/branches` lists branches.
 - `PUT /rags/{id}/target` saves `repo`, `base_branch`, `head_branch` (default `obot/{romanized-name}`), `auto_router`.
   - Draft only (else 400). The RAG needs a name first (F-05) unless `head_branch` is given. `head_branch` must match `obot/{slug}` and never equal `base_branch`; `base_branch` must be a valid git ref name and exist (else 400). The default branch slug is cut to 200 characters at a hyphen; if the name romanizes to nothing it falls back to `obot/{rag-id}`. A repo the GitHub App cannot reach is treated like no write permission (403).
@@ -245,7 +245,7 @@ Static content served by the web client. Server: no work beyond auth endpoints.
 - `GET /rags/{id}/summary` returns the summary and `env_text` for "copy all":
   - `obot` mode: `OBOT_EMBED_KEY=<full value>`.
   - `user` mode: `EMBED_BASE_URL=`, `EMBED_API_KEY=`, `EMBED_MODEL=<model from step ①>` (names only, except the model).
-  - Answer LLM key **names only**: `ANTHROPIC_API_KEY=`, `OPENAI_API_KEY=`, `OBOT_LLM_KEY=` (user fills one).
+  - Answer LLM key **names only**: `ANTHROPIC_API_KEY=`, `OPENAI_API_KEY=`, `GEMINI_API_KEY=`, `OBOT_LLM_KEY=` (user fills one).
 - `POST /rags/{id}/pull-requests` with `{"type":"create"}` → 202 `{pr_id, status:"creating"}`. Async; keeps running if the browser closes. ~30 s for small data; large documents in `obot` mode can take minutes (embedding), so there is no hard timeout — progress is reported per step.
   - 400 if no documents or no target. 409 if another PR for this RAG is in progress.
   - Head branch already exists → 409 `BRANCH_EXISTS` + `suggested_branch` (e.g. `obot/sangpum-annae-2`). Retry with `head_branch` in the body.
@@ -496,7 +496,7 @@ Both login endpoints accept an optional `next` query param (a relative path only
  "documents":[{"name":"상품 목록","filename":"products.csv","records":128}],
  "embedding_mode":"obot",
  "target":{"repo":"acme/shop-api","base_branch":"main","head_branch":"obot/sangpum-annae","auto_router":true},
- "env_text":"OBOT_EMBED_KEY=obk_live_xxxx\nANTHROPIC_API_KEY=\nOPENAI_API_KEY=\nOBOT_LLM_KEY="}
+ "env_text":"OBOT_EMBED_KEY=obk_live_xxxx\nANTHROPIC_API_KEY=\nOPENAI_API_KEY=\nGEMINI_API_KEY=\nOBOT_LLM_KEY="}
 ```
 
 #### Pull requests
@@ -695,7 +695,7 @@ templates/
       sql_agent.py              # aggregate questions: Text-to-SQL over read-only in-memory SQLite
       generator.py              # builds the final LLM call: system prompt + history + context
       embed_client.py           # OpenAI-compatible client (OBot or user base_url)
-      llm/                      # Claude / OpenAI / OBot LLM adapters, picked by which key is set
+      llm/                      # Claude / OpenAI / Gemini / OBot LLM adapters, picked by which key is set
     fill/                       # Jinja2 skeletons with slots filled from Claude's output
       config.json.j2
       chunking.json.j2
@@ -743,6 +743,7 @@ Runs as a background job for every PR (`create` / `update`; `bot` skips steps 1�
    - Parse each document into records:
      - JSON: a top-level array of objects, or an object containing one array of objects. Anything else → `INVALID_FILE`.
      - JSONL: one JSON object per line. Blank lines are ignored; any invalid line → `INVALID_FILE` with its line number.
+     - Two fields with the same name (CSV columns, JSON object keys, or keys that meet after flattening) → `INVALID_FILE` naming them, since keeping one would lose data. When a CSV has several columns without a name, they are dropped if empty and rejected if they hold values.
      - CSV: header row required; UTF-8 (BOM tolerated), then cp949 (Excel default in Korea).
      - Nested objects are flattened to dot keys (`price.amount`); arrays are kept as JSON strings. These flattened keys are the field names used by slots and by the SQLite table.
    - Compute `records` and `fields` (the union of keys/columns).
@@ -831,7 +832,7 @@ Chat errors: answer LLM busy or rate-limited (HTTP 429, 503 or 529, e.g. OBot's 
 |---|:-:|---|
 | `OBOT_EMBED_KEY` | when `obot` mode | Per-RAG key `obk_live_...`, filled in by the summary step |
 | `OBOT_EMBED_BASE_URL` | optional | OBot embedding API base URL including `/embed/v1` (OpenAI-style base; `/embeddings` is appended); the generated code defaults to OBot's production URL |
-| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OBOT_LLM_KEY` | one of | Answer LLM. Claude/GPT keys are never sent to OBot. |
+| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY` / `OBOT_LLM_KEY` | one of | Answer LLM; if several are set, the first in this order is used. Claude/GPT/Gemini keys are never sent to OBot. |
 | `OBOT_LLM_MODEL` | optional | Model name |
 | `EMBED_BASE_URL` | when `user` mode | Any OpenAI-compatible embeddings endpoint (e.g. `https://api.openai.com/v1`) |
 | `EMBED_API_KEY` | when `user` mode | User's embedding key — never sent to OBot |

@@ -3,7 +3,6 @@ helper"). Task 2 implements it with the GitHub App (installation tokens, §4.2);
 Until then `get_github` answers 502 GITHUB_ERROR so nothing pretends to work."""
 
 import asyncio
-import re
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -15,6 +14,7 @@ from app import github_token, keys
 from app.auth import current_user
 from app.db import get_session
 from app.errors import ApiError, GitHubUnreachable
+from app.fastapi_app import AppStatement, find_app
 from app.models import GithubInstallation, User
 
 _SKIP_DIRS = {".venv", "venv", "node_modules", "site-packages", "tests", "test", "migrations"}
@@ -47,7 +47,7 @@ class GitHubPort(Protocol):
     async def branch_exists(self, full_name: str, branch: str) -> bool: ...
 
     async def find_fastapi_app(self, full_name: str, ref: str) -> str | None:
-        """Path of the file that instantiates FastAPI() (F-06), or None."""
+        """Path of the file whose `app = FastAPI()` can take the router lines (F-06), or None."""
 
     async def list_branches(self, full_name: str) -> list[str]:
         """Branch names for `full_name` (F-06)."""
@@ -152,18 +152,19 @@ class _RealGitHubPort:
         paths = [p for p in paths if not _SKIP_DIRS.intersection(p.split("/"))][:_MAX_SCAN]
         sem = asyncio.Semaphore(_SCAN_CONCURRENCY)  # a burst trips GitHub's secondary rate limit
 
-        async def has_fastapi(path: str) -> bool:
+        async def app_in(path: str) -> AppStatement | None:
             async with sem:
                 try:
                     content = await self._app.get_file_content(full_name, path, ref, token)
                 except GitHubUnreachable:
                     raise  # an outage must surface as 502, not as "no FastAPI app"
                 except ApiError:  # one flaky file must not fail the whole detection
-                    return False
-            return bool(content and re.search(r"FastAPI\s*\(", content))
+                    return None
+            return find_app(content or "")
 
-        hits = await asyncio.gather(*[has_fastapi(p) for p in paths])
-        return next((p for p, hit in zip(paths, hits, strict=True) if hit), None)
+        apps = await asyncio.gather(*[app_in(p) for p in paths])
+        hits = [(app.nested, i) for i, app in enumerate(apps) if app]  # module-level apps first
+        return paths[min(hits)[1]] if hits else None
 
     async def list_branches(self, full_name: str) -> list[str]:
         token = await self._installation_token(full_name)

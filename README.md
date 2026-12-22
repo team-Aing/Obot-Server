@@ -116,9 +116,10 @@ flowchart LR
 # OBot 임베딩을 선택한 경우
 OBOT_EMBED_KEY=
 
-# 답변 LLM 키는 셋 중 하나만 설정
+# 답변 LLM 키는 넷 중 하나만 설정
 ANTHROPIC_API_KEY=
 OPENAI_API_KEY=
+GEMINI_API_KEY=
 OBOT_LLM_KEY=
 ```
 
@@ -146,7 +147,7 @@ PR이 추가된 사용자 서비스의 `.env`에 아래 값을 설정합니다.
 |---|:---:|---|
 | `OBOT_EMBED_KEY` | OBot 임베딩 | RAG마다 발급되는 OBot 임베딩 키 (`obk_live_...`). 요약 단계에서 값까지 복사됩니다 |
 | `OBOT_EMBED_BASE_URL` | | OBot 임베딩 API 주소. 기본값은 OBot 운영 주소 |
-| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OBOT_LLM_KEY` | 셋 중 하나 | 답변 생성 LLM 키. Claude · GPT 키는 **OBot 서버로 전송되지 않습니다** |
+| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY` / `OBOT_LLM_KEY` | 넷 중 하나 | 답변 생성 LLM 키. Claude · GPT · Gemini 키는 **OBot 서버로 전송되지 않습니다** |
 | `OBOT_LLM_MODEL` | | 사용할 모델명 |
 | `EMBED_BASE_URL` | 사용자 임베딩 | OpenAI 호환 임베딩 엔드포인트 (예: `https://api.openai.com/v1`) |
 | `EMBED_API_KEY` | 사용자 임베딩 | 사용자 임베딩 키. **OBot 서버로 전송되지 않습니다** |

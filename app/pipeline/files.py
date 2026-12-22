@@ -9,16 +9,16 @@ import re
 from dataclasses import dataclass, field
 
 from app.config import get_settings
+from app.fastapi_app import find_app, split_lines
 from app.routers.rags import ENV_KEYS
 from app.slugs import SLUG_RE
 from app.templating import REQUIRED_PACKAGES, DocSlots, fixed_files, render_document
 
-ANSWER_LLM_KEYS = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OBOT_LLM_KEY"]
+ANSWER_LLM_KEYS = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OBOT_LLM_KEY"]
 ROUTER_IMPORT = "from obot_rag.router import router as obot_router"
 GITATTRIBUTES_LINE = "obot_rag/data/**/*.npy binary linguist-generated=true"
 GITIGNORE_LINE = ".obot_cache/"
 
-_APP_RE = re.compile(r"^(\w+)\s*(?::[^=\n]+)?=\s*FastAPI\(", re.M)
 _ENV_NAME_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
 _PKG_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 
@@ -50,42 +50,22 @@ def _pkg_name(spec: str) -> str:
 # --- user-file edits ------------------------------------------------------------------------
 
 
-def _statement_end(lines: list[str], start: int) -> int:
-    """Index of the last line of the statement starting at `start` (bracket balance).
-    shortcut: ignores brackets inside strings; fine for import/app-construction lines."""
-    depth = 0
-    for i in range(start, len(lines)):
-        depth += lines[i].count("(") - lines[i].count(")")
-        if depth <= 0:
-            return i
-    return len(lines) - 1
-
-
 def add_router_lines(text: str) -> str | None:
     """The 2 router lines (§9): the import after the last top-level import, include_router right
-    after the `app = FastAPI(...)` statement. None if present already or there is no app."""
-    m = _APP_RE.search(text)
-    if m is None:
+    after the `app = FastAPI(...)` statement, also inside a `create_app()`. None if present already
+    or there is no app."""
+    app = find_app(text)
+    if app is None:
         return None
-    include = f"{m.group(1)}.include_router(obot_router)"
+    include = f"{app.name}.include_router(obot_router)"
     present = _stripped(text)
-    if ROUTER_IMPORT in present and include in present:
-        return None
-    nl = _newline(text)
-    lines = text.splitlines()
-    app_line = text[: m.start()].count("\n")
-    inserts: list[tuple[int, str]] = []
+    lines, nl = split_lines(text), _newline(text)
+    size = len(lines)
     if include not in present:
-        inserts.append((_statement_end(lines, app_line) + 1, include))
-    if ROUTER_IMPORT not in present:
-        imports = [
-            i for i, ln in enumerate(lines[:app_line]) if ln.startswith(("import ", "from "))
-        ]
-        at = _statement_end(lines, imports[-1]) + 1 if imports else app_line
-        inserts.append((at, ROUTER_IMPORT))
-    for at, line in sorted(inserts, reverse=True):
-        lines.insert(at, line)
-    return nl.join(lines) + nl
+        lines.insert(app.end_line, app.indent + include)
+    if ROUTER_IMPORT not in present:  # above the app, so its line number is still right
+        lines.insert(app.import_line, ROUTER_IMPORT)
+    return nl.join(lines) + nl if len(lines) > size else None
 
 
 def add_env_names(text: str | None, names: list[str]) -> str | None:

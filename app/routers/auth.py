@@ -164,7 +164,7 @@ async def github_callback(
         user.github_login = github_login_name
         user.name = gh.get("name") or github_login_name
         user.avatar_url = gh.get("avatar_url")
-        # is_new not reset here — stays True until the client clears it via onboarding flow
+        user.is_new = False
 
     if github_login_name.lower() in cfg.admin_github_logins:
         user.role = "admin"
@@ -312,6 +312,7 @@ async def datagsm_callback(
         await db.flush()
     else:
         user.name = name
+        user.is_new = False
 
     session_token = await create_session(db, user)
     await db.commit()

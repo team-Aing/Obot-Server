@@ -29,6 +29,7 @@ BOTS = {"helper": (["products", "stores"], "friendly", "ko", "BOT SYSTEM PROMPT"
 _ENV = (
     "ANTHROPIC_API_KEY",
     "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
     "OBOT_LLM_KEY",
     "OBOT_EMBED_KEY",
     "EMBED_API_KEY",

@@ -171,13 +171,15 @@ def test_bm25_empty_inputs(tmp_path):
 
 def test_llm_pick_order(tmp_path, monkeypatch):
     m, _ = _mods(tmp_path, {"d": ("d.json", KO)})
-    for k in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OBOT_LLM_KEY"):
+    for k in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OBOT_LLM_KEY"):
         monkeypatch.delenv(k, raising=False)
     with pytest.raises(m.llm.LLMError):
         m.llm.create({})
     assert m.llm.provider_name() is None
     monkeypatch.setenv("OBOT_LLM_KEY", KEY)
     assert m.llm.provider_name() == "obot"
+    monkeypatch.setenv("GEMINI_API_KEY", KEY)
+    assert m.llm.provider_name() == "gemini"
     monkeypatch.setenv("OPENAI_API_KEY", KEY)
     assert m.llm.provider_name() == "openai"
     monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
@@ -225,7 +227,20 @@ def test_adapter_requests(tmp_path, monkeypatch):
     assert body["model"] == "gpt-5-mini" and body["response_format"] == {"type": "json_object"}
     assert body["max_completion_tokens"] == 4096 and "max_tokens" not in body
     assert body["messages"][0]["role"] == "system" and body["messages"][1:] == msgs
+    assert "reasoning_effort" not in body
     monkeypatch.delenv("OPENAI_API_KEY")
+
+    seen, m.embed_client.TRANSPORT = _capture(oa)
+    monkeypatch.setenv("GEMINI_API_KEY", KEY)
+    assert m.llm.create(cfg).chat("sys", msgs, json_mode=True) == "ok"
+    r = seen[0]
+    assert r.url.host == "generativelanguage.googleapis.com"
+    assert r.url.path == "/v1beta/openai/chat/completions"
+    assert r.headers["authorization"] == f"Bearer {KEY}"
+    body = json.loads(r.content)
+    assert body["model"] == "gemini-3.8-flash" and body["reasoning_effort"] == "low"
+    assert body["max_completion_tokens"] == 4096
+    monkeypatch.delenv("GEMINI_API_KEY")
 
     seen, m.embed_client.TRANSPORT = _capture(oa)
     monkeypatch.setenv("OBOT_LLM_KEY", KEY)
@@ -267,7 +282,7 @@ def test_only_selected_providers_key_is_sent(tmp_path, monkeypatch):
     msgs = [{"role": "user", "content": "hi"}]
     oa = {"choices": [{"message": {"content": "ok"}}]}
     ak, ok, bk = "a" + "k-1", "o" + "k-2", "b" + "k-3"
-    for var in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OBOT_LLM_KEY"):
+    for var in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OBOT_LLM_KEY"):
         monkeypatch.delenv(var, raising=False)
 
     seen, m.embed_client.TRANSPORT = _capture(oa)
@@ -352,12 +367,13 @@ NORMALIZED = [
     [
         ("ANTHROPIC_API_KEY", {"content": [{"type": "text", "text": "ok"}]}, lambda b: b),
         ("OPENAI_API_KEY", {"choices": [{"message": {"content": "ok"}}]}, lambda b: b[1:]),
+        ("GEMINI_API_KEY", {"choices": [{"message": {"content": "ok"}}]}, lambda b: b[1:]),
         ("OBOT_LLM_KEY", {"choices": [{"message": {"content": "ok"}}]}, lambda b: b[1:]),
     ],
 )
 def test_every_provider_normalizes_turns(tmp_path, monkeypatch, var, reply, turns):
     m, _ = _mods(tmp_path, {"d": ("d.json", KO)})
-    for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OBOT_LLM_KEY"):
+    for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OBOT_LLM_KEY"):
         monkeypatch.delenv(name, raising=False)
     seen, m.embed_client.TRANSPORT = _capture(reply)
     monkeypatch.setenv(var, KEY)

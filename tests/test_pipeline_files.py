@@ -41,10 +41,54 @@ def test_router_without_fastapi_assignment_is_unchanged():
     assert f.add_router_lines("from x import make\napp = make()\n") is None
 
 
+FACTORY = (
+    "import fastapi\n\n\ndef create_app():\n    app = fastapi.FastAPI(\n        title='x (y',\n"
+    "    )  # main\n    return app\n\n\napp = create_app()\n"
+)
+
+
+@pytest.mark.parametrize("nl", ["\n", "\r\n"])
+def test_router_lines_inside_an_app_factory(nl):
+    once = f.add_router_lines(FACTORY.replace("\n", nl))
+    lines = once.split(nl)
+    assert lines[1] == f.ROUTER_IMPORT
+    assert lines[8] == "    app.include_router(obot_router)" and lines[9] == "    return app"
+    compile(once, "main.py", "exec")
+    assert f.add_router_lines(once) is None
+
+
+def test_router_prefers_the_module_level_app_and_ignores_docstrings():
+    text = '"""Usage:\n    app = FastAPI()\n"""\nfrom fastapi import FastAPI\n\n'
+    text += "def demo():\n    api = FastAPI()\n\napp: FastAPI = FastAPI()\n"
+    assert _added_only(text, f.add_router_lines(text)) == [
+        f.ROUTER_IMPORT,
+        "app.include_router(obot_router)",
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "def make():\n    return FastAPI()\n",
+        "class S:\n    def __init__(self):\n        self.app = FastAPI()\n",
+        "if x: app = FastAPI()\n",
+        "app = FastAPI(); run(app)\n",
+        "app = FastAPI(\n",
+    ],
+)
+def test_router_is_not_added_where_a_line_would_not_fit(text):
+    assert f.add_router_lines(text) is None
+
+
+def test_router_import_goes_above_a_decorated_function_without_top_level_imports():
+    text = "@cache\ndef make():\n    from fastapi import FastAPI\n    app = FastAPI()\n"
+    assert f.add_router_lines(text).startswith(f"{f.ROUTER_IMPORT}\n@cache\ndef make():\n")
+
+
 def test_env_names_idempotent_and_names_only():
     old = "OBOT_EMBED_KEY=x\nexport FOO=1\n"
     new = f.add_env_names(old, f.env_names("obot"))
-    assert _added_only(old, new) == ["ANTHROPIC_API_KEY=", "OPENAI_API_KEY=", "OBOT_LLM_KEY="]
+    assert _added_only(old, new) == [f"{n}=" for n in f.ANSWER_LLM_KEYS]
     assert f.add_env_names(new, f.env_names("obot")) is None
     assert f.add_env_names(None, ["A"]) == "A=\n"
 

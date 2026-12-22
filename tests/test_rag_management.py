@@ -291,6 +291,7 @@ async def test_get_rag_summary_obot_includes_key_value(app, db, client):
     assert "OBOT_EMBED_KEY=" + raw_key in data["env_text"]
     assert "ANTHROPIC_API_KEY=" in data["env_text"]
     assert "OPENAI_API_KEY=" in data["env_text"]
+    assert "GEMINI_API_KEY=" in data["env_text"]
     assert "OBOT_LLM_KEY=" in data["env_text"]
 
 

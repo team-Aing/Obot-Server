@@ -1,4 +1,4 @@
-"""OpenAI chat completions, plus the shared OpenAI-shaped call used by the OBot adapter."""
+"""OpenAI chat completions, plus the call shared with the Gemini and OBot adapters."""
 
 import os
 
@@ -13,13 +13,14 @@ from . import (
 
 
 def chat_completion(
-    provider, url, key, model, system, messages, json_mode, token_param, max_tokens
+    provider, url, key, model, system, messages, json_mode, token_param, max_tokens, **extra
 ) -> str:
     """token_param names the output cap: OpenAI wants max_completion_tokens, vLLM max_tokens."""
     payload = {
         "model": model,
         "messages": [{"role": "system", "content": system}, *normalize_turns(messages)],
         token_param: max_tokens,
+        **extra,
     }
     if json_mode:
         payload["messages"][0]["content"] = f"{system}\n\n{JSON_INSTRUCTION}"
