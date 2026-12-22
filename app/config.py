@@ -87,6 +87,8 @@ class Settings:
     obot_public_url: str = field(
         default_factory=lambda: os.environ.get("OBOT_PUBLIC_URL", "").rstrip("/")
     )
+    # chat URL of the OBot guide chatbot (F-19), on this server's loopback; empty = no guide
+    obot_guide_url: str = field(default_factory=lambda: os.environ.get("OBOT_GUIDE_URL", ""))
     # Frontend base URL for same-site cookie deployment (§4.2)
     frontend_base_url: str = field(
         default_factory=lambda: _env("FRONTEND_BASE_URL", "http://localhost:3000")
