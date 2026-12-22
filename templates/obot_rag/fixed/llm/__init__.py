@@ -9,7 +9,7 @@ from .. import embed_client
 
 JSON_INSTRUCTION = "Reply with a single JSON object only, without any other text."
 MAX_TOKENS = 1024  # caps answer cost per call (Anthropic, OBot)
-# OpenAI reasoning models count reasoning tokens here too, so they need headroom
+# OpenAI and Gemini count reasoning tokens here too, so they need headroom
 OPENAI_MAX_COMPLETION_TOKENS = 4096
 
 
@@ -58,7 +58,12 @@ def post_json(provider: str, url: str, headers: dict, payload: dict) -> dict:
         raise LLMError(f"{provider}: response is not JSON") from None
 
 
-_ORDER = (("ANTHROPIC_API_KEY", "claude"), ("OPENAI_API_KEY", "openai"), ("OBOT_LLM_KEY", "obot"))
+_ORDER = (
+    ("ANTHROPIC_API_KEY", "claude"),
+    ("OPENAI_API_KEY", "openai"),
+    ("GEMINI_API_KEY", "gemini"),
+    ("OBOT_LLM_KEY", "obot"),
+)
 
 
 def provider_name():
@@ -77,6 +82,10 @@ def create(config: dict):
         from .openai import OpenAIClient
 
         return OpenAIClient(os.environ["OPENAI_API_KEY"])
+    if name == "gemini":
+        from .gemini import GeminiClient
+
+        return GeminiClient(os.environ["GEMINI_API_KEY"])
     from .obot import OBotClient
 
     return OBotClient(os.environ["OBOT_LLM_KEY"], str(config.get("obot_base_url", "")))

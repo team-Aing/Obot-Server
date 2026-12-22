@@ -1,4 +1,5 @@
 import json
+import time
 
 import pytest
 
@@ -56,6 +57,37 @@ def test_csv_codes_keep_leading_zero_and_empty_is_none(tmp_path):
 def test_csv_extra_cells_invalid(tmp_path):
     with pytest.raises(ParseError, match="3번째 줄"):
         parse_file(_write(tmp_path, "a.csv", "a,b\n1,2\n1,2,3\n"), "csv")
+
+
+@pytest.mark.parametrize(
+    ("fmt", "text", "name"),
+    [
+        ("csv", "가격,이름,가격\n1,a,2\n", "열 이름이 겹쳐요: ‘가격’"),
+        ("json", '[{"a": {"b": 1}, "a.b": 2}]', "필드 이름이 겹쳐요: ‘a.b’"),
+        ("jsonl", '{"a": 1, "a": 2}\n', "필드 이름이 겹쳐요: ‘a’"),
+        ("csv", "a,,\n1,2,\n", "이름이 없는 열"),
+    ],
+)
+def test_data_that_would_be_lost_is_rejected(tmp_path, fmt, text, name):
+    with pytest.raises(ParseError, match=name):
+        parse_file(_write(tmp_path, f"a.{fmt}", text), fmt)
+
+
+def test_wide_csv_headers_stay_fast_and_messages_short(tmp_path):
+    commas = _write(tmp_path, "a.csv", "a" + "," * 100_000 + "\n1\n")
+    start = time.monotonic()
+    assert parse_file(commas, "csv") == [{"a": 1}]
+    assert time.monotonic() - start < 5  # quadratic lookups took minutes
+    names = ",".join(f"c{i}" for i in range(50))
+    with pytest.raises(ParseError, match="외 45개"):
+        parse_file(_write(tmp_path, "b.csv", f"{names},{names}\n1\n"), "csv")
+
+
+def test_csv_empty_unnamed_columns_are_dropped(tmp_path):
+    path = _write(tmp_path, "a.csv", "a,b,,\n1,x,,\n2\n")
+    assert parse_file(path, "csv") == [{"a": 1, "b": "x"}, {"a": 2, "b": None}]
+    one = _write(tmp_path, "b.csv", ",a\n0,x\n")  # pandas index column: kept as before
+    assert parse_file(one, "csv") == [{"": 0, "a": "x"}]
 
 
 @pytest.mark.parametrize(

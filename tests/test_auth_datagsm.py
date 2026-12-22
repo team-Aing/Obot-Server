@@ -173,7 +173,7 @@ async def test_datagsm_callback_sets_session_cookie(dgsm_client, db: AsyncSessio
 
 
 async def test_datagsm_callback_returning_user_redirects_to_root(dgsm_client, db: AsyncSession):
-    user = User(user_id=new_id("u_"), datagsm_id="user@school.kr", name="DG User", is_new=False)
+    user = User(user_id=new_id("u_"), datagsm_id="user@school.kr", name="DG User", is_new=True)
     db.add(user)
     raw = await create_state(db, "datagsm")
     await db.commit()
@@ -182,6 +182,8 @@ async def test_datagsm_callback_returning_user_redirects_to_root(dgsm_client, db
     )
     assert r.status_code == 302
     assert "/welcome" not in r.headers["location"]
+    await db.refresh(user)
+    assert user.is_new is False
 
 
 async def test_datagsm_callback_uses_next_url(dgsm_client, db: AsyncSession):

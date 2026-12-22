@@ -5,6 +5,7 @@ import io
 import json
 import math
 import re
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -40,12 +41,29 @@ def flatten(obj: dict[str, Any], prefix: str = "") -> dict[str, Any]:
     for key, value in obj.items():
         name = f"{prefix}{key}"
         if isinstance(value, dict):
-            out.update(flatten(value, f"{name}."))
+            fields = flatten(value, f"{name}.")
         elif isinstance(value, list):
-            out[name] = json.dumps(value, ensure_ascii=False)
+            fields = {name: json.dumps(value, ensure_ascii=False)}
         else:
-            out[name] = value
+            fields = {name: value}
+        if out.keys() & fields.keys():
+            _reject_duplicates([*out, *fields], "필드")
+        out |= fields
     return out
+
+
+def _reject_duplicates(names: list[str], what: str) -> None:
+    """Two fields with one name: keeping only the last would silently lose data."""
+    if len(set(names)) == len(names):
+        return
+    twice = [f"‘{n[:50]}’" for n, count in Counter(names).items() if count > 1]
+    shown = ", ".join(twice[:5]) + (f" 외 {len(twice) - 5}개" if len(twice) > 5 else "")
+    raise ParseError(f"{what} 이름이 겹쳐요: {shown}. 이름을 서로 다르게 바꿔서 다시 올려 주세요")
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    _reject_duplicates([k for k, _ in pairs], "필드")
+    return dict(pairs)
 
 
 def parse_file(path: Path, fmt: str, on_progress: Progress = None) -> list[dict[str, Any]]:
@@ -70,7 +88,7 @@ def _decode(data: bytes) -> str:
 
 def _read_json(text: str, _progress: Callable[[int], None]) -> list[dict[str, Any]]:
     try:
-        data = json.loads(text)
+        data = json.loads(text, object_pairs_hook=_unique_object)
     except json.JSONDecodeError as e:
         raise ParseError(f"JSON 형식이 올바르지 않아요 ({e.lineno}번째 줄)") from None
     if isinstance(data, dict):
@@ -94,7 +112,7 @@ def _read_jsonl(text: str, progress: Callable[[int], None]) -> list[dict[str, An
         if not line.strip():
             continue
         try:
-            item = json.loads(line)
+            item = json.loads(line, object_pairs_hook=_unique_object)
         except json.JSONDecodeError:
             raise ParseError(f"{lineno}번째 줄이 올바른 JSON이 아니에요") from None
         if not isinstance(item, dict):
@@ -109,14 +127,23 @@ def _read_csv(text: str, _progress: Callable[[int], None]) -> list[dict[str, Any
     header = reader.fieldnames
     if not header or not any(h.strip() for h in header):
         raise ParseError("CSV 첫 줄에 헤더가 필요해요")
+    _reject_duplicates([h for h in header if h.strip()], "열")
+    unnamed = {i for i, h in enumerate(header) if not h.strip()}
+    if len(unnamed) > 1:  # Excel often exports empty columns: tell them apart to drop them below
+        header = reader.fieldnames = [i if i in unnamed else h for i, h in enumerate(header)]
+    else:
+        unnamed = set()
     rows = []
     try:
         for row in reader:
             if None in row:  # more cells than header columns
                 raise ParseError(f"{reader.line_num}번째 줄의 칸 수가 헤더보다 많아요")
+            if any([(row.pop(i) or "").strip() for i in unnamed]):
+                raise ParseError("이름이 없는 열에 값이 있어요. 첫 줄에 열 이름을 넣어 주세요")
             rows.append(row)
     except csv.Error:
         raise ParseError(f"{reader.line_num}번째 줄을 CSV로 읽을 수 없어요") from None
+    header = [h for h in header if h not in unnamed]
     numeric = {name for name in header if _is_numeric_column([r[name] for r in rows])}
     return [{k: _convert_cell(v, k in numeric) for k, v in row.items()} for row in rows]
 

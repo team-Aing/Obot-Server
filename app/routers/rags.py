@@ -502,7 +502,9 @@ class SummaryRes(BaseModel):
 
 
 def _llm_tail(llm_key: str) -> str:
-    return f"\nANTHROPIC_API_KEY=\nOPENAI_API_KEY=\n{keys.ENV_NAMES['llm']}={llm_key}"
+    return (
+        f"\nANTHROPIC_API_KEY=\nOPENAI_API_KEY=\nGEMINI_API_KEY=\n{keys.ENV_NAMES['llm']}={llm_key}"
+    )
 
 
 @router.get(

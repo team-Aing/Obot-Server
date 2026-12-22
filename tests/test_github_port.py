@@ -181,6 +181,19 @@ async def test_find_fastapi_app_not_found_no_fastapi_in_code():
     assert result is None
 
 
+async def test_find_fastapi_app_skips_apps_it_cannot_edit_and_prefers_module_level():
+    fake = _FakeApp()
+    files = {
+        "a.py": "def make():\n    return FastAPI()\n",
+        "b.py": "def create_app():\n    app = FastAPI()\n    return app\n",
+        "c.py": "app = FastAPI()\n",
+    }
+    fake.files = {("acme/shop", p): text for p, text in files.items()}
+    for paths, expected in [("abc", "c.py"), ("ab", "b.py"), ("a", None)]:
+        fake.trees["acme/shop"] = [{"path": f"{p}.py", "type": "blob"} for p in paths]
+        assert await _make_port(fake).find_fastapi_app("acme/shop", "main") == expected
+
+
 async def test_find_fastapi_app_no_py_files():
     fake = _FakeApp()
     fake.trees["acme/shop"] = [{"path": "README.md", "type": "blob"}]

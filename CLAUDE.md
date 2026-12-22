@@ -36,7 +36,7 @@ Do not read the whole spec. List the headings (`grep -n "^##" docs/spec.md`) and
 - **Done means tested:** a feature is done when its §6 acceptance criteria have tests.
 - **Stack is fixed:** do not swap or add stack components (§3) without approval.
 - **Claude fills slots with data only.** It never writes code files or changes fixed files. All generated code comes from `templates/obot_rag/fixed/`; Claude's output is validated before rendering (§8).
-- **Keys:** no key value (OBot keys, user keys, GitHub tokens) in commits, PRs, logs, or error messages; log key prefixes only. Only key *names* go into `.env.example`. Claude / GPT keys and user embedding keys never reach OBot; only the opt-in OBot LLM sends questions to OBot (§1, §10).
+- **Keys:** no key value (OBot keys, user keys, GitHub tokens) in commits, PRs, logs, or error messages; log key prefixes only. Only key *names* go into `.env.example`. Claude / GPT / Gemini keys and user embedding keys never reach OBot; only the opt-in OBot LLM sends questions to OBot (§1, §10).
 - **User repos:** push only to branches starting with `obot/`, never to the base branch. Edits to existing user files stay minimal (2 router lines, dependencies, `.env.example` names, `.gitattributes` `*.npy` lines in `obot` mode, `.gitignore` `.obot_cache/` entry in `user` mode) and idempotent (§1, §4.2, §9).
 - **Ownership:** another user's resource returns 404; state-changing requests need the `X-OBot-CSRF` header (§4).
 - **Text-to-SQL** in generated code runs with a read-only SQLite authorizer (SELECT only, no PRAGMA/ATTACH, row limit), never keyword matching (§8.5).

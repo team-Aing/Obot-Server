@@ -166,7 +166,7 @@ async def test_callback_sets_session_cookie(gh_client, db: AsyncSession):
 
 async def test_callback_returning_user_redirects_to_root(gh_client, db: AsyncSession):
     user = User(
-        user_id=new_id("u_"), github_id=12345, github_login="gh_user", name="GH User", is_new=False
+        user_id=new_id("u_"), github_id=12345, github_login="gh_user", name="GH User", is_new=True
     )
     db.add(user)
     raw = await create_state(db, "github")
@@ -174,6 +174,8 @@ async def test_callback_returning_user_redirects_to_root(gh_client, db: AsyncSes
     r = await gh_client.get(f"/auth/github/callback?code=abc&state={raw}", follow_redirects=False)
     assert r.status_code == 302
     assert "/welcome" not in r.headers["location"]
+    await db.refresh(user)
+    assert user.is_new is False
 
 
 async def test_callback_uses_next_url(gh_client, db: AsyncSession):
