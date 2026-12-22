@@ -231,7 +231,7 @@ Static content served by the web client. Server: no work beyond auth endpoints.
 - Claude fills each document's template slots (field mapping, chunking, prompt) according to the document's type and shape (see §8).
 
 ### F-06 RAG wizard ③ — repo & branch ✅
-- `GET /github/repos` lists repos accessible through the user's GitHub App installations: `full_name`, `default_branch`, `private`, `language`, `fastapi_app` (path or `null`), `pushed_at`, `recently_used`. Recently used first. Supports `page`, `q`. No repos → `repos: []` + `install_url`. No linked GitHub identity → `repos: []`, `github_connected: false`, `connect_url`.
+- `GET /github/repos` lists repos accessible through the user's GitHub App installations: `full_name`, `default_branch`, `private`, `language`, `fastapi_app` (path or `null`), `pushed_at`, `recently_used`. Recently used first. Supports `page`, `q`. No repos → `repos: []` + `install_url`. No linked GitHub identity, or a stored GitHub user token that GitHub rejects (expired/revoked, 401) → `repos: []`, `github_connected: false`, `connect_url` (the client sends the user to log in again).
 - FastAPI detection: find the file that instantiates `FastAPI()` (e.g. `app/main.py`). `null` if not found.
 - `GET /github/repos/{owner}/{repo}/branches` lists branches.
 - `PUT /rags/{id}/target` saves `repo`, `base_branch`, `head_branch` (default `obot/{romanized-name}`), `auto_router`.

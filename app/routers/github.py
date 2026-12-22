@@ -81,7 +81,14 @@ async def list_repos(
             all_repos.extend(repos)
         except GitHubUnreachable:
             raise
-        except ApiError:
+        except ApiError as e:
+            if e.code == "GITHUB_TOKEN_INVALID":  # GitHub user tokens expire: ask for a fresh login
+                return {
+                    "repos": [],
+                    "github_connected": False,
+                    "connect_url": "/auth/github/login",
+                    "install_url": install_url,
+                }
             failed += 1
 
     if failed == len(installations):  # all failed: an empty list would look like "no repos"
