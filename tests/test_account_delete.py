@@ -155,7 +155,8 @@ async def test_deleting_the_last_bot_deletes_its_rag_and_vectors(db, client, pr_
     assert await db.scalar(select(Rag.rag_id)) == rag_id  # the other bot still uses it
     assert storage.doc_dir(rag_id, doc_id).exists()
 
-    assert (await client.delete(f"/bots/{second.bot_id}")).status_code == 204
+    assert (await client.delete(f"/bots/{second.bot_id}")).status_code == 409  # not announced
+    assert (await client.delete(f"/bots/{second.bot_id}?with_data=true")).status_code == 204
     for model in (Rag, Document, Bot, PullRequest, ApiKey):
         assert await db.scalar(select(func.count()).select_from(model)) == 0, model
     assert list(get_settings().storage_dir.iterdir()) == []
