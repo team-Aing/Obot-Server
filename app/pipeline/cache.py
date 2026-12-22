@@ -1,6 +1,7 @@
-"""Per-document cache under STORAGE_DIR/cache/ (spec §8.3, §8.4): Claude fills keyed by
-(content hash, template version) and embedding vectors keyed by (chunk text hash, model).
-A retry or an unchanged document reuses them, so it costs no second Claude or embedding call."""
+"""Cache in the document's own folder (spec §8.3, §8.4), so deleting the document or its RAG deletes
+it too: Claude fills keyed by (content hash, template version) and embedding vectors keyed by
+(chunk text hash, model). A retry or an unchanged document costs no second Claude or embedding
+call."""
 
 import hashlib
 import io
@@ -13,35 +14,30 @@ from pathlib import Path
 import numpy as np
 from pydantic import ValidationError
 
-from app.config import get_settings
 from app.templating import TEMPLATE_VERSION, DocSlots
 
 log = logging.getLogger(__name__)
 
 
-def _root() -> Path:
-    return get_settings().storage_dir / "cache"
+def _fill_path(directory: Path, content_hash: str) -> Path:
+    return directory / "cache" / f"fill-{content_hash}-{TEMPLATE_VERSION}.json"
 
 
-def _fill_path(content_hash: str) -> Path:
-    return _root() / content_hash / f"fill-{TEMPLATE_VERSION}.json"
-
-
-def _vectors_path(key: str, model: str) -> Path:
-    return _root() / "vectors" / model / f"{key}.npy"
+def _vectors_path(directory: Path, key: str, model: str) -> Path:
+    return directory / "cache" / f"vectors-{key}-{model}.npy"
 
 
 def _write_atomic(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(exist_ok=True)  # no parents: never bring back a deleted document's folder
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     with os.fdopen(fd, "wb") as f:
         f.write(data)
     os.replace(tmp, path)
 
 
-def load_fill(content_hash: str) -> DocSlots | None:
+def load_fill(directory: Path, content_hash: str) -> DocSlots | None:
     try:
-        return DocSlots.model_validate_json(_fill_path(content_hash).read_bytes())
+        return DocSlots.model_validate_json(_fill_path(directory, content_hash).read_bytes())
     except FileNotFoundError:
         return None
     except (ValidationError, ValueError):
@@ -49,8 +45,8 @@ def load_fill(content_hash: str) -> DocSlots | None:
         return None
 
 
-def save_fill(content_hash: str, slots: DocSlots) -> None:
-    _write_atomic(_fill_path(content_hash), slots.model_dump_json().encode())
+def save_fill(directory: Path, content_hash: str, slots: DocSlots) -> None:
+    _write_atomic(_fill_path(directory, content_hash), slots.model_dump_json().encode())
 
 
 def chunks_key(chunks: list[dict]) -> str:
@@ -61,9 +57,9 @@ def chunks_key(chunks: list[dict]) -> str:
     return h.hexdigest()
 
 
-def load_vectors(key: str, model: str) -> np.ndarray | None:
+def load_vectors(directory: Path, key: str, model: str) -> np.ndarray | None:
     try:
-        return np.load(_vectors_path(key, model), allow_pickle=False)
+        return np.load(_vectors_path(directory, key, model), allow_pickle=False)
     except FileNotFoundError:
         return None
     except (ValueError, OSError):
@@ -71,7 +67,7 @@ def load_vectors(key: str, model: str) -> np.ndarray | None:
         return None
 
 
-def save_vectors(key: str, model: str, vectors: np.ndarray) -> None:
+def save_vectors(directory: Path, key: str, model: str, vectors: np.ndarray) -> None:
     buf = io.BytesIO()
     np.save(buf, vectors.astype(np.float32), allow_pickle=False)
-    _write_atomic(_vectors_path(key, model), buf.getvalue())
+    _write_atomic(_vectors_path(directory, key, model), buf.getvalue())

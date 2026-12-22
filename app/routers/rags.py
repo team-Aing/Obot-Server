@@ -268,13 +268,7 @@ async def save_target(
 
 
 async def _check_deletable(db: AsyncSession, rag: Rag, shipped: bool) -> None:
-    """§7.3: a shipped RAG may serve a live chatbot, so its PR and bots have to go first."""
-    prs = select(PullRequest.number).where(
-        PullRequest.rag_id == rag.rag_id, PullRequest.status == "open"
-    )
-    number = await db.scalar(prs)
-    if number is not None:
-        raise ApiError(409, "CONFLICT", f"GitHub에서 PR #{number}을 먼저 닫거나 머지해 주세요")
+    """§7.3: a shipped RAG may serve a live chatbot, so its bots have to go first."""
     if rag.status == "draft":
         return
     if not shipped:  # quitting the wizard sends a plain DELETE: it must never drop a shipped RAG
@@ -286,7 +280,7 @@ async def _check_deletable(db: AsyncSession, rag: Rag, shipped: bool) -> None:
 @router.delete(
     "/rags/{rag_id}",
     status_code=204,
-    summary="Delete a RAG (no open PR; once shipped, no bots either)",
+    summary="Delete a RAG (once shipped, only without bots)",
     responses={404: {"model": ErrorRes}, 409: {"model": ErrorRes}},
 )
 async def delete_rag(
@@ -304,8 +298,25 @@ async def delete_rag(
     return Response(status_code=204)
 
 
+NAME_MAX = 100
+
+
+async def _free_name(db: AsyncSession, rag: Rag, name: str) -> str:
+    """`name`, or the first free `name-2`, `name-3`, … (F-05). Asks the DB for each candidate: its
+    collation, not Python, decides which names are equal."""
+    candidate, n = name, 1
+    while await db.scalar(
+        select(Rag.rag_id).where(
+            Rag.user_id == rag.user_id, Rag.name == candidate, Rag.rag_id != rag.rag_id
+        )
+    ):
+        n += 1
+        candidate = f"{name[: NAME_MAX - len(str(n)) - 1]}-{n}"
+    return candidate
+
+
 class RagPatchReq(BaseModel):
-    name: str = Field(min_length=1, max_length=100)
+    name: str = Field(min_length=1, max_length=NAME_MAX)
 
 
 class RagPatchRes(BaseModel):
@@ -328,8 +339,8 @@ async def patch_rag(
 ) -> RagPatchRes:
     rag = await get_owned_rag(db, rag_id, user)
     await keys.lock_rag(db, rag)
-    rag.name = req.name
-    slug = truncate(slugify(req.name), HEAD_SLUG_MAX) or rag_id.replace("_", "-")
+    rag.name = await _free_name(db, rag, req.name)
+    slug = truncate(slugify(rag.name), HEAD_SLUG_MAX) or rag_id.replace("_", "-")
     suggested_branch = f"obot/{slug}"
     try:
         await db.commit()

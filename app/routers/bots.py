@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import keys
 from app.auth import current_user, get_owned_bot, get_owned_rag, require_csrf
 from app.db import get_session
+from app.documents import storage
 from app.documents.service import lock_for_write
 from app.errors import ApiError, ErrorRes
 from app.http import shared_http
@@ -352,7 +353,11 @@ async def delete_bot(
     db: AsyncSession = Depends(get_session),
 ) -> Response:
     bot = await get_owned_bot(db, bot_id, user)
-    await _lock_bot_rag(db, bot)  # 409 while a PR job ships it
-    await db.delete(bot)
+    rag = await _lock_bot_rag(db, bot)  # 409 while a PR job ships it
+    others = select(Bot.bot_id).where(Bot.rag_id == rag.rag_id, Bot.bot_id != bot_id).limit(1)
+    last = await db.scalar(others) is None
+    await db.delete(rag if last else bot)  # F-13: the last bot takes its RAG along (cascade)
     await db.commit()
+    if last:
+        storage.remove_rag(rag.rag_id)
     return Response(status_code=204)
