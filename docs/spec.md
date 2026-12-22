@@ -109,7 +109,7 @@ Core principles:
   - Nothing else. The server must only ever push to branches starting with `obot/` and must never push to the base branch. Wider permissions may be added later.
 - **Session:** server-side session (stored in MySQL or Redis), delivered as an HttpOnly, Secure, `SameSite=Lax` cookie. `state` param required on OAuth.
 - **Same-site deployment:** serve OBot Web and this API under the same site (e.g. `obot.example.com` + `/api` via reverse proxy) so the cookie works without `SameSite=None`.
-- **CSRF:** every state-changing request (POST/PUT/PATCH/DELETE) must carry the header `X-OBot-CSRF` matching a token returned by `GET /users/me` (double-submit). Webhook, embedding, and LLM endpoints are exempt (they use signatures/keys).
+- **CSRF:** every state-changing request (POST/PUT/PATCH/DELETE) must carry the header `X-OBot-CSRF` matching a token returned by `GET /users/me` (double-submit). Webhook, embedding, and LLM endpoints are exempt (they use signatures/keys), and so is `POST /guide/chat` (public, changes no state).
 - **First login:** create the account, set `is_new=true`, redirect to `/welcome`. Returning users → `/`.
 - **DataGSM login (MVP):** "Continue with DataGSM" is a second sign-in method (OAuth2 `code` + `state`, same flow as GitHub). DataGSM client id/secret and endpoint URLs come from server env (`DATAGSM_CLIENT_ID`, `DATAGSM_CLIENT_SECRET`, `DATAGSM_AUTH_URL`, `DATAGSM_TOKEN_URL`, `DATAGSM_USERINFO_URL`). Exact DataGSM endpoints and profile fields: check DataGSM's docs before implementing.
 - **Account identities:** one OBot account can hold a GitHub identity, a DataGSM identity, or both.
@@ -319,11 +319,19 @@ See §9 for the exact file set and rules.
 - Single server (SV), Docker. Web API + embedding server on the same host.
 - All production secrets via server `.env` only. Never committed.
 - API container (decided 2026-12-13): runs as a non-root user with **one** uvicorn worker (job limits, background tasks and the startup sweep are per process); uploads and caches live on the `storage` volume; the port is published on `127.0.0.1` only, behind the host's reverse proxy, whose `X-Forwarded-*` headers are trusted (`--proxy-headers`). When the proxy serves the API under a prefix (the web client uses `/api/v1`), set `UVICORN_ROOT_PATH` so OAuth redirect URIs carry it. The proxy must then **strip** that prefix before forwarding, pass the original `Host` header (nginx: `proxy_set_header Host $host`), and set `X-Forwarded-Proto`; otherwise every route 404s or redirect URIs point at the internal address. The code and the image stay root-owned; only `/app/storage` is writable by the app user.
-- Layout (decided 2026-12-21): one `docker-compose.yml` runs `db` (MySQL 8, `127.0.0.1:3306`), `migrate` (`alembic upgrade head`, runs first), `api` (`127.0.0.1:${OBOT_API_PORT}`, default 8000), `web` (the Next.js client from `team-Aing/Obot-client`, built from `OBOT_CLIENT_DIR`, default `../Obot-client`, on `127.0.0.1:${OBOT_WEB_PORT}`, default 3000), and `proxy` (nginx on `OBOT_HTTP_PORT`, `deploy/nginx.conf.template`: `/api/v1/` → API with the prefix stripped, `/` → web). The model servers (obot-embed `:8081`, gemma `:8080`) already run natively on the host and bind `127.0.0.1`, so `api`, `web` and `proxy` use the host network. TLS is terminated in front of the proxy, and login needs HTTPS because the session cookie is `Secure`. The proxy therefore always sends `X-Forwarded-Proto: https` and sets `X-Forwarded-For` to the peer address. It replaces any such headers from the client, because uvicorn trusts only the proxy (`--forwarded-allow-ips 127.0.0.1`). MySQL credentials for the `db` container live in `db.env`, which only `db` reads, so the API never holds the root password. The web client is built with `NEXT_PUBLIC_API_BASE_URL=/api/v1` and renders on the server through `API_INTERNAL_URL=http://127.0.0.1:${OBOT_API_PORT}`. The loopback ports are configurable (`OBOT_API_PORT`, `OBOT_WEB_PORT`) because the server is shared. Every container has a memory limit with no extra swap (`memswap_limit`), and on a small server `MAX_UPLOAD_MB` is lowered rather than the API limit raised, so OBot can never push the kernel into killing a model server. Deploy by hand with `bash scripts/deploy.sh`, which pulls both repos, builds, starts everything, and waits for `/api/v1/health`. The CD workflow (§16.2) comes later.
+- Layout (decided 2026-12-21): one `docker-compose.yml` runs `db` (MySQL 8, `127.0.0.1:3306`), `migrate` (`alembic upgrade head`, runs first), `api` (`127.0.0.1:${OBOT_API_PORT}`, default 8000), `web` (the Next.js client from `team-Aing/Obot-client`, built from `OBOT_CLIENT_DIR`, default `../Obot-client`, on `127.0.0.1:${OBOT_WEB_PORT}`, default 3000), and `proxy` (nginx on `OBOT_HTTP_PORT`, `deploy/nginx.conf.template`: `/api/v1/` → API with the prefix stripped, `/` → web). The model servers (obot-embed `:8081`, gemma `:8080`) already run natively on the host and bind `127.0.0.1`, so `api`, `web` and `proxy` use the host network. TLS is terminated in front of the proxy, and login needs HTTPS because the session cookie is `Secure`. The proxy therefore always sends `X-Forwarded-Proto: https` and sets `X-Forwarded-For` to the peer address, or, when the peer is the HTTPS relay (`OBOT_RELAY_IP`), to the visitor address the relay reports. It replaces any such headers from the client, because uvicorn trusts only the proxy (`--forwarded-allow-ips 127.0.0.1`). MySQL credentials for the `db` container live in `db.env`, which only `db` reads, so the API never holds the root password. The web client is built with `NEXT_PUBLIC_API_BASE_URL=/api/v1` and renders on the server through `API_INTERNAL_URL=http://127.0.0.1:${OBOT_API_PORT}`. The loopback ports are configurable (`OBOT_API_PORT`, `OBOT_WEB_PORT`) because the server is shared. Every container has a memory limit with no extra swap (`memswap_limit`), and on a small server `MAX_UPLOAD_MB` is lowered rather than the API limit raised, so OBot can never push the kernel into killing a model server. Deploy by hand with `bash scripts/deploy.sh`, which pulls both repos, builds, starts everything, and waits for `/api/v1/health`. The CD workflow (§16.2) comes later.
 - PR pipeline env: `ANTHROPIC_API_KEY` (OBot's own, slot fill), `OBOT_FILL_MODEL` (default `claude-sonnet-5-5`), `OBOT_EMBED_SERVER_URL` + optional `OBOT_EMBED_SERVER_KEY` (internal embedding server, OpenAI-compatible; not a user `obk_` key, no usage records), `OBOT_PUBLIC_URL` (written into generated `config.json` as `obot_base_url`).
 
 ### F-18 Settings ✅
 - Profile, logout, GitHub installations (`GET /github/installations`), defaults (embedding, answer LLM, PR branch name `obot/setup`), theme, account deletion (`DELETE /users/me` with `{"confirm":"삭제"}` → deletes RAGs, documents, bots, keys; merged code in repos remains).
+
+### F-19 OBot guide chat ✅
+Decided 2026-12-22. The web client's help window ("OBot 도우미") asks how to use OBot.
+- `POST /guide/chat` forwards the question and up to 6 earlier turns to the OBot guide chatbot, a chatbot OBot generated for itself (`team-Aing/Obot-chatbot`). It runs as its own container on the same server and listens on `127.0.0.1` only; `OBOT_GUIDE_URL` is its bot chat URL.
+- Public: the landing page shows the window before login. No CSRF header, because nothing is changed or stored. Questions and answers are neither stored nor logged.
+- Limits, all checked before the chatbot is called: per caller (the signed-in user, else the client address) 10 per minute and 200 per day; in total 30 per minute and 2,000 per day; at most 3 answers at a time (2 per caller), so users' chatbots keep the shared model. The body must be sent as `application/json`, so another website cannot use up the limits through its visitors. Over a limit → `429 RATE_LIMITED`. The client address comes from `X-Forwarded-For` only when the request came from the HTTPS relay (`OBOT_RELAY_IP`), which overwrites that header.
+- The reply has only the answer (at most 4,000 characters). Not configured, busy, failing or slower than 60 s → `503 GUIDE_UNAVAILABLE`, without the reason; the server logs only the error type or status.
+- The web client falls back to its built-in answers when the API fails.
 
 ---
 
@@ -357,6 +365,7 @@ See §9 for the exact file set and rules.
 | 503 | `SERVICE_UNAVAILABLE` | A dependency (MySQL) is down — `GET /health` only |
 | 503 | `EMBED_UNAVAILABLE` | An `obot`-mode PR was requested while the server has no `OBOT_EMBED_SERVER_URL` |
 | 503 | `LLM_UNAVAILABLE` | OBot LLM busy or not configured (F-15a) |
+| 503 | `GUIDE_UNAVAILABLE` | The guide chatbot is busy, failing or not configured (F-19) |
 
 ### 7.2 Endpoint index
 
@@ -409,6 +418,7 @@ Task: **1** = Lee Geonwoo (이건우), **2** = Shin Mingi (신민기). See §14 
 | 43 | POST | `/rags/{rag_id}/llm-key` | F-10 | user | ✅ | 1 |
 | 44 | POST | `/llm/v1/chat/completions` | F-15a | llm key | ✅ | 1 |
 | 45 | GET | `/admin/claude-usage` | F-16 | admin | ✅ | 1 |
+| 46 | POST | `/guide/chat` | F-19 | public | ✅ | 1 |
 
 ### 7.3 Endpoint details
 
@@ -644,6 +654,17 @@ A duplicate name gets a free suffix; the response has the name that was saved (F
 // 200
 {"object":"list","data":[{"index":0,"embedding":[0.012,-0.034]}],"model":"obot-embed","usage":{"total_tokens":12}}
 ```
+
+#### Guide
+
+**`POST /guide/chat`** — public, no CSRF header (F-19).
+```json
+// request: message 1–200 characters; history optional, at most 6 turns of 1–1000 characters
+{"message":"엑셀 파일도 되나요?","history":[{"role":"user","content":"어떤 파일을 올려요?"},{"role":"assistant","content":"JSON, JSONL, CSV예요."}]}
+// 200
+{"answer":"엑셀은 CSV로 저장해서 올려 주세요."}
+```
+400 bad input (unknown fields included), 429 `RATE_LIMITED`, 503 `GUIDE_UNAVAILABLE`.
 
 #### Health
 
