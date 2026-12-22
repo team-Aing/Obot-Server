@@ -11,7 +11,7 @@ from fastapi import Depends
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import keys
+from app import github_token, keys
 from app.auth import current_user
 from app.db import get_session
 from app.errors import ApiError, GitHubUnreachable
@@ -32,8 +32,9 @@ class RepoInfo:
 
 class GitHubPort(Protocol):
     """Contract for implementations (Task 2):
-    - Building the port (the `get_github` dependency) must not call GitHub or raise: FastAPI runs
-      it before the endpoint's own 404 / 403 checks (§4.3, F-02 AC6).
+    - Building the port (the `get_github` dependency) must not raise for a GitHub problem:
+      FastAPI runs it before the endpoint's own 404 / 403 checks (§4.3, F-02 AC6). Its only GitHub
+      call is the best-effort token renewal (app.github_token).
     - Methods run after the endpoint released its transaction: copy the user fields the port needs
       (e.g. github_id) when it is built rather than lazy-loading them from the ORM object later.
     - Failures raise ApiError(502, "GITHUB_ERROR", ...) with no token, URL or response body in the
@@ -193,6 +194,7 @@ async def get_github(
     user: User = Depends(current_user),
     db: AsyncSession = Depends(get_session),
 ) -> GitHubPort:
+    await github_token.ensure_fresh(db, user)
     result = await db.execute(
         select(GithubInstallation).where(GithubInstallation.user_id == user.user_id)
     )

@@ -13,7 +13,7 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import keys
+from app import github_token
 from app.auth import create_session, current_session, optional_user, require_csrf
 from app.config import get_settings
 from app.db import get_session
@@ -128,7 +128,6 @@ async def github_callback(
     github_login_name = gh.get("login")
     if not isinstance(github_id, int) or not isinstance(github_login_name, str):
         raise ApiError(502, "GITHUB_ERROR", profile_failed)
-    enc_token = keys.encrypt_value(access_token)
 
     if state_row.user_id:
         # Identity-link flow: add GitHub identity to an already-signed-in user
@@ -141,7 +140,7 @@ async def github_callback(
             raise ApiError(409, "CONFLICT", "이미 다른 계정에 연결된 GitHub 계정이에요")
         link_user.github_id = github_id
         link_user.github_login = github_login_name
-        link_user.github_access_token_enc = enc_token
+        github_token.store(link_user, token)
         await db.commit()
         return RedirectResponse(state_row.next_url or "/", status_code=302)
 
@@ -172,7 +171,7 @@ async def github_callback(
     elif user.role == "admin":  # taken off ADMIN_GITHUB_LOGINS: the next login drops the role
         user.role = "user"
 
-    user.github_access_token_enc = enc_token
+    github_token.store(user, token)
     session_token = await create_session(db, user)
     await db.commit()
 
