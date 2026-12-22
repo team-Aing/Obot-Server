@@ -151,7 +151,7 @@ async def parse_document(factory: Factory, doc_id: str) -> None:
         doc = await db.get(Document, doc_id)
         if doc is None or doc.status != "processing":
             return
-        path, fmt = source_path(doc), doc.format
+        path, fmt, rag_id = source_path(doc), doc.format, doc.rag_id
     try:
         large = path.stat().st_size > INLINE_MAX_BYTES
         async with LARGE_PARSES if large else contextlib.nullcontext():
@@ -171,6 +171,8 @@ async def parse_document(factory: Factory, doc_id: str) -> None:
     async with factory() as db:
         await db.execute(update(Document).where(Document.doc_id == doc_id).values(**values))
         await db.commit()
+        if await db.get(Document, doc_id) is None:  # deleted while parsing: we wrote files again
+            storage.remove_doc(rag_id, doc_id)
 
 
 async def resume_processing(factory: Factory, before: datetime) -> None:

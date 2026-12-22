@@ -1,11 +1,16 @@
 """Account deletion (spec F-18, §7.3 #37)."""
 
+import asyncio
+import threading
+
 import pytest
 from sqlalchemy import func, select, text
 
 from app import keys
+from app.auth import lock_user
 from app.config import get_settings
-from app.documents import storage
+from app.documents import service, storage
+from app.errors import ApiError
 from app.models import ApiKey, Bot, Document, PullRequest, Rag, User, UserSession, new_id
 from tests.conftest import make_user, sign_in
 
@@ -18,6 +23,9 @@ async def storage_and_cascades(db, tmp_path, monkeypatch):
     # SQLite cascades only when asked; the tests share one connection
     await db.execute(text("PRAGMA foreign_keys=ON"))
     await db.commit()
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 async def _own_everything(db, user, pr_status="merged") -> str:
@@ -78,6 +86,44 @@ async def test_delete_while_a_pr_is_creating_is_409_and_keeps_everything(db, cli
     assert (await _delete(client)).status_code == 409
     assert (await client.get("/users/me")).status_code == 200
     assert (get_settings().storage_dir / rag_id).exists()
+
+
+async def test_files_of_a_document_parsed_during_the_delete_are_removed(
+    db, client, sessionmaker, monkeypatch
+):
+    user = await make_user(db)
+    rag_id = await _own_everything(db, user)
+    doc = (await db.execute(select(Document))).scalar_one()
+    doc.status = "processing"
+    await db.commit()
+    service.source_path(doc).write_text('[{"a": 1}]')
+    await sign_in(db, client, user)
+    parsing, deleted = threading.Event(), threading.Event()
+    real = storage.write_parsed
+
+    def write_after_delete(*args):
+        parsing.set()
+        assert deleted.wait(5)
+        real(*args)
+
+    monkeypatch.setattr(storage, "write_parsed", write_after_delete)
+    parse = asyncio.create_task(service.parse_document(sessionmaker, doc.doc_id))
+    assert await asyncio.to_thread(parsing.wait, 5)
+    assert (await _delete(client)).status_code == 204
+    deleted.set()
+    await parse
+    assert not list((get_settings().storage_dir / rag_id).rglob("*.json*"))
+
+
+async def test_lock_user_of_a_deleted_account_is_401(db, sessionmaker):
+    user = await make_user(db)
+    await db.commit()
+    async with sessionmaker() as other:
+        await other.delete(await other.get(User, user.user_id))
+        await other.commit()
+    with pytest.raises(ApiError) as e:
+        await lock_user(db, user)
+    assert e.value.status == 401
 
 
 async def test_delete_needs_confirm_csrf_and_login(user_client):

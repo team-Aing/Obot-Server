@@ -7,6 +7,7 @@ from datetime import timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import keys
+from app.auth import lock_user
 from app.errors import ApiError
 from app.github_client import refresh_user_token
 from app.models import User, utcnow
@@ -37,7 +38,7 @@ async def ensure_fresh(db: AsyncSession, user: User) -> None:
     if not _due(user):
         return
     # A refresh token works once: concurrent requests wait here, then see the renewed one
-    await db.refresh(user, with_for_update=True)
+    await lock_user(db, user)
     try:
         if _due(user):
             token = await refresh_user_token(keys.decrypt_value(user.github_refresh_token_enc))

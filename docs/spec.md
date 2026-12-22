@@ -666,7 +666,7 @@ Both login endpoints accept an optional `next` query param (a relative path only
 {"default_embedding":"obot","default_llm":"claude","pr_branch":"obot/setup","theme":"system"}
 ```
 The values above are the defaults, returned until the user changes one. `default_embedding`: `obot` | `voyage` | `openai`; `default_llm`: `claude` | `openai` | `obot`; `pr_branch` matches `obot/{slug}`; `theme`: `system` | `light` | `dark`. Unknown fields or values → 400. PATCH returns the full settings. The defaults are only stored for now: the wizard does not read them yet (`pr_branch`: §12.0.1).
-**`DELETE /users/me`** — body `{"confirm":"삭제"}` → `204`, and the session cookie is cleared. Any other body → 400. `409` while a PR of one of the user's RAGs is being created. Uploaded files are deleted too.
+**`DELETE /users/me`** — body `{"confirm":"삭제"}` → `204`, and the session cookie is cleared. Any other body → 400. `409` while a PR of one of the user's RAGs is being created, or if a RAG was added meanwhile. Uploaded files are deleted too.
 
 ---
 

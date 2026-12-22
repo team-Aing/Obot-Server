@@ -7,12 +7,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import current_session, current_user, require_csrf
+from app.auth import current_session, current_user, lock_user, require_csrf
 from app.config import get_settings
 from app.db import get_session
 from app.documents import storage
 from app.documents.service import lock_for_write
-from app.errors import ErrorRes
+from app.errors import ApiError, ErrorRes
 from app.models import Rag, User, UserSession, UserSettings
 from app.routers.rags import BRANCH_RE
 
@@ -75,7 +75,7 @@ async def get_my_settings(
 async def patch_my_settings(
     req: Settings, user: User = Depends(current_user), db: AsyncSession = Depends(get_session)
 ):
-    await db.refresh(user, with_for_update=True)  # two first PATCHes must not both insert
+    await lock_user(db, user)  # two first PATCHes must not both insert
     row = await db.get(UserSettings, user.user_id)
     if row is None:
         row = UserSettings(user_id=user.user_id, **Settings().model_dump())
@@ -103,10 +103,13 @@ async def delete_me(
     user: User = Depends(current_user),
     db: AsyncSession = Depends(get_session),
 ) -> None:
-    await db.refresh(user, with_for_update=True)  # no new RAG can appear while we delete
-    rags = (await db.execute(select(Rag).where(Rag.user_id == user.user_id))).scalars().all()
+    owned = select(Rag).where(Rag.user_id == user.user_id).order_by(Rag.rag_id)
+    rags = (await db.execute(owned)).scalars().all()
     for rag in rags:
         await lock_for_write(db, rag)  # 409 while a PR job is building from this RAG
+    await lock_user(db, user)  # from here no new RAG can appear
+    if (await db.execute(owned)).scalars().all() != rags:
+        raise ApiError(409, "CONFLICT", "방금 데이터가 바뀌었어요. 다시 시도해 주세요")
     await db.delete(user)  # the foreign keys cascade to RAGs, documents, bots, keys, sessions
     await db.commit()
     for rag in rags:
