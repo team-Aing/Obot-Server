@@ -267,21 +267,37 @@ async def save_target(
 # ── RAG management (F-04, F-05, F-07, F-08, F-09; §7.3 #8 #9 #14 #17 #18) ──
 
 
+async def _check_deletable(db: AsyncSession, rag: Rag, shipped: bool) -> None:
+    """§7.3: a shipped RAG may serve a live chatbot, so its PR and bots have to go first."""
+    prs = select(PullRequest.number).where(
+        PullRequest.rag_id == rag.rag_id, PullRequest.status == "open"
+    )
+    number = await db.scalar(prs)
+    if number is not None:
+        raise ApiError(409, "CONFLICT", f"GitHub에서 PR #{number}을 먼저 닫거나 머지해 주세요")
+    if rag.status == "draft":
+        return
+    if not shipped:  # quitting the wizard sends a plain DELETE: it must never drop a shipped RAG
+        raise ApiError(409, "CONFLICT", "이미 레포에 보낸 데이터예요")
+    if await db.scalar(select(Bot.bot_id).where(Bot.rag_id == rag.rag_id).limit(1)):
+        raise ApiError(409, "CONFLICT", "이 데이터를 쓰는 봇이 있어요. 봇을 먼저 삭제해 주세요")
+
+
 @router.delete(
     "/rags/{rag_id}",
     status_code=204,
-    summary="Delete a draft RAG",
+    summary="Delete a RAG (no open PR; once shipped, no bots either)",
     responses={404: {"model": ErrorRes}, 409: {"model": ErrorRes}},
 )
 async def delete_rag(
     rag_id: str,
+    shipped: bool = False,
     user: User = Depends(current_user),
     db: AsyncSession = Depends(get_session),
 ) -> Response:
     rag = await get_owned_rag(db, rag_id, user)
     await lock_for_write(db, rag)  # 409 while a PR job is building from this RAG
-    if rag.status != "draft":
-        raise ApiError(409, "CONFLICT", "초안 상태의 RAG만 삭제할 수 있어요")
+    await _check_deletable(db, rag, shipped)
     await db.delete(rag)
     await db.commit()
     storage.remove_rag(rag_id)
