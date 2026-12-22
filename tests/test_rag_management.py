@@ -1,9 +1,10 @@
 """Tests for RAG management + api-key read (spec F-04, F-07, F-08, F-09, F-10; §7.3)."""
 
+import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import keys
-from app.models import ApiKey, Document, PullRequest, Rag, new_id
+from app.models import ApiKey, Bot, Document, PullRequest, Rag, new_id
 from tests.conftest import make_user, sign_in
 
 # ── helpers ────────────────────────────────────────────────────────────────────
@@ -95,14 +96,57 @@ async def test_delete_rag_draft_returns_204(app, db, client):
     assert r.status_code == 204
 
 
-async def test_delete_rag_non_draft_returns_409(app, db, client):
+async def test_delete_rag_with_open_pr_returns_409(app, db, client):
     user = await make_user(db)
     rag = await _make_rag(db, user.user_id, status="pr_open")
+    await _make_pr(db, rag.rag_id, status="open", number=42)
     await db.commit()
     si = await sign_in(db, client, user)
 
     r = await si.client.delete(f"/rags/{rag.rag_id}")
     assert r.status_code == 409
+    assert "#42" in r.json()["error"]["message"]
+
+
+@pytest.mark.parametrize("status", ["merged", "changes_pending", "failed"])
+async def test_delete_shipped_rag_releases_name_and_repo(app, db, client, status):
+    user = await make_user(db)
+    rag = await _make_rag(db, user.user_id, status=status)
+    rag.target_repo_id = 7
+    await _make_doc(db, rag.rag_id)
+    await _make_pr(db, rag.rag_id, status="merged")
+    await _make_api_key(db, rag.rag_id)
+    await db.commit()
+    si = await sign_in(db, client, user)
+
+    # the wizard's plain DELETE must not drop it
+    assert (await si.client.delete(f"/rags/{rag.rag_id}")).status_code == 409
+    r = await si.client.delete(f"/rags/{rag.rag_id}?shipped=true")
+    assert r.status_code == 204
+
+    again = await _make_rag(db, user.user_id)  # same name, same repo
+    again.target_repo_id = 7
+    await db.commit()
+
+
+async def test_delete_shipped_rag_with_bots_returns_409(app, db, client):
+    user = await make_user(db)
+    rag = await _make_rag(db, user.user_id, status="merged")
+    bot = Bot(
+        bot_id=new_id("bot_"),
+        user_id=user.user_id,
+        rag_id=rag.rag_id,
+        name="봇",
+        slug="bot",
+        doc_ids=[],
+    )
+    db.add(bot)
+    await db.commit()
+    si = await sign_in(db, client, user)
+
+    assert (await si.client.delete(f"/rags/{rag.rag_id}?shipped=true")).status_code == 409
+    assert (await si.client.delete(f"/bots/{bot.bot_id}")).status_code == 204
+    assert (await si.client.delete(f"/rags/{rag.rag_id}?shipped=true")).status_code == 204
 
 
 async def test_delete_rag_other_user_returns_404(app, db, client):

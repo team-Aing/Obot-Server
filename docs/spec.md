@@ -216,7 +216,7 @@ Static content served by the web client. Server: no work beyond auth endpoints.
 - `POST /rags` creates a `draft` RAG with the chosen mode. If `obot`, issue an OBot embed key immediately.
 - `user` mode stores `provider` and `model` as free text only — **never** a key value. OBot does not maintain a provider list: the generated code calls any OpenAI-compatible embedding endpoint the user configures; anything else is the user's responsibility.
 - `PUT /rags/{id}/embedding` changes the mode (draft only). Changing mode marks the index for rebuild; `obot → user` revokes the OBot key.
-- Cancel at any step (1–4): `DELETE /rags/{id}` deletes the draft, its documents, and its key. Non-draft → 409.
+- Cancel at any step (1–4): `DELETE /rags/{id}` deletes the draft, its documents, and its key. Deleting a RAG that has shipped: §7.3.
 - AC: user mode request body containing a key field is rejected with 400.
 
 ### F-05 RAG wizard ② — name & documents ✅
@@ -238,7 +238,7 @@ Static content served by the web client. Server: no work beyond auth endpoints.
   - Draft only (else 400). The RAG needs a name first (F-05) unless `head_branch` is given. `head_branch` must match `obot/{slug}` and never equal `base_branch`; `base_branch` must be a valid git ref name and exist (else 400). The default branch slug is cut to 200 characters at a hyphen; if the name romanizes to nothing it falls back to `obot/{rag-id}`. A repo the GitHub App cannot reach is treated like no write permission (403).
   - If `fastapi_app` is `null`, force `auto_router=false` (PR contains only `obot_rag/` + dependencies; user adds the 2 lines manually).
   - No write permission → 403.
-  - **One RAG per repo:** if any other OBot RAG (from any user) already targets this repo → `409 CONFLICT` (checked after the 403 write-permission check). If it is the user's own RAG, they add documents to it instead; a second OBot user in the same repo is not supported in MVP. The generated code reads a single `OBOT_EMBED_KEY` / `EMBED_*` set, so two RAGs in one repo cannot both work (§9.3). The error does not reveal the other RAG's owner or name. **Hold:** a RAG holds its repo from the moment its target is saved, in any status, keyed by the GitHub repo id (`rags.target_repo_id`, unique; survives renames and case changes). The hold is released by saving a different target (draft only), deleting the draft RAG, or deleting the account. A merged RAG keeps its repo.
+  - **One RAG per repo:** if any other OBot RAG (from any user) already targets this repo → `409 CONFLICT` (checked after the 403 write-permission check). If it is the user's own RAG, they add documents to it instead; a second OBot user in the same repo is not supported in MVP. The generated code reads a single `OBOT_EMBED_KEY` / `EMBED_*` set, so two RAGs in one repo cannot both work (§9.3). The error does not reveal the other RAG's owner or name. **Hold:** a RAG holds its repo from the moment its target is saved, in any status, keyed by the GitHub repo id (`rags.target_repo_id`, unique; survives renames and case changes). The hold is released by saving a different target (draft only), deleting the RAG (§7.3), or deleting the account. A merged RAG keeps its repo until it is deleted; deleting its bots does not release it, so the client offers to delete the RAG when the user picks a repo their own RAG holds.
   - **Public repo warning:** the PR commits the user's normalized records (`records.jsonl`, `chunks.jsonl`) into the repo. If the target repo is public, the response includes `"public_repo": true` and the client must show "your documents will be public". PR creation then requires `"confirm_public": true` in the body (else 400).
 
 ### F-07 RAG wizard ④ — summary, env, PR ✅
@@ -462,7 +462,7 @@ Both login endpoints accept an optional `next` query param (a relative path only
 ```
 409 on duplicate name.
 
-**`DELETE /rags/{rag_id}`** — draft only → `204`; else 409.
+**`DELETE /rags/{rag_id}?shipped=true`** → `204`. `shipped` (default `false`) must be `true` to delete a RAG that is not `draft`, so quitting the wizard (a plain `DELETE`) never drops a shipped one. Deletes the RAG with its documents, bots, PR records, usage, and keys (the keys stop working at once), and releases its name and repo (F-06). Nothing changes on GitHub: merged code and branches stay, and the user removes them. 409: a PR of this RAG is `creating` or `open` (close or merge it first); a RAG that is not `draft` still has bots (delete them first) or `shipped` is not `true`.
 
 **`POST /rags/{rag_id}/documents`** — multipart `files[]`, `names[]` (optional; default = filename). Always `200` with per-document results:
 ```json
