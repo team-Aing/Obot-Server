@@ -96,25 +96,13 @@ async def test_delete_rag_draft_returns_204(app, db, client):
     assert r.status_code == 204
 
 
-async def test_delete_rag_with_open_pr_returns_409(app, db, client):
-    user = await make_user(db)
-    rag = await _make_rag(db, user.user_id, status="pr_open")
-    await _make_pr(db, rag.rag_id, status="open", number=42)
-    await db.commit()
-    si = await sign_in(db, client, user)
-
-    r = await si.client.delete(f"/rags/{rag.rag_id}")
-    assert r.status_code == 409
-    assert "#42" in r.json()["error"]["message"]
-
-
-@pytest.mark.parametrize("status", ["merged", "changes_pending", "failed"])
+@pytest.mark.parametrize("status", ["merged", "changes_pending", "failed", "pr_open"])
 async def test_delete_shipped_rag_releases_name_and_repo(app, db, client, status):
     user = await make_user(db)
     rag = await _make_rag(db, user.user_id, status=status)
     rag.target_repo_id = 7
     await _make_doc(db, rag.rag_id)
-    await _make_pr(db, rag.rag_id, status="merged")
+    await _make_pr(db, rag.rag_id, status="open" if status == "pr_open" else "merged")
     await _make_api_key(db, rag.rag_id)
     await db.commit()
     si = await sign_in(db, client, user)
@@ -145,8 +133,6 @@ async def test_delete_shipped_rag_with_bots_returns_409(app, db, client):
     si = await sign_in(db, client, user)
 
     assert (await si.client.delete(f"/rags/{rag.rag_id}?shipped=true")).status_code == 409
-    assert (await si.client.delete(f"/bots/{bot.bot_id}")).status_code == 204
-    assert (await si.client.delete(f"/rags/{rag.rag_id}?shipped=true")).status_code == 204
 
 
 async def test_delete_rag_other_user_returns_404(app, db, client):
@@ -196,15 +182,24 @@ async def test_patch_rag_name_romanizes_korean(app, db, client):
     assert r.json()["suggested_branch"] != "obot/"
 
 
-async def test_patch_rag_name_duplicate_returns_409(app, db, client):
-    user = await make_user(db)
-    await _make_rag(db, user.user_id, name="기존 이름")
-    rag2 = await _make_rag(db, user.user_id, name="다른 이름")
+async def test_patch_rag_name_duplicate_gets_a_free_suffix(app, db, client):
+    user, other = await make_user(db), await make_user(db, login="bob")
+    await _make_rag(db, user.user_id, name="n" * 100)
+    await _make_rag(db, user.user_id, name="menu")
+    await _make_rag(db, user.user_id, name="menu-2")
+    await _make_rag(db, other.user_id, name="mine")
+    rag = await _make_rag(db, user.user_id, name="다른 이름")
     await db.commit()
     si = await sign_in(db, client, user)
 
-    r = await si.client.patch(f"/rags/{rag2.rag_id}", json={"name": "기존 이름"})
-    assert r.status_code == 409
+    for name, saved in (
+        ("menu", "menu-3"),
+        ("menu-3", "menu-3"),  # its own name is not a clash
+        ("mine", "mine"),  # another user's name is not either
+        ("n" * 100, "n" * 98 + "-2"),
+    ):
+        r = await si.client.patch(f"/rags/{rag.rag_id}", json={"name": name})
+        assert (r.status_code, r.json()["name"]) == (200, saved)
 
 
 async def test_patch_rag_name_requires_auth(client):

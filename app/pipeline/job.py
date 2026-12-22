@@ -159,14 +159,14 @@ async def _progress(factory: Factory, pr_id: str, done: int) -> None:
 async def _fill(doc: DocIn, deps: JobDeps) -> DocSlots:
     """Cached fill, or a Claude call. Records are read inside FILLS, so at most that many
     documents' records are in memory at once during this step."""
-    slots = cache.load_fill(doc.content_hash)
+    slots = cache.load_fill(doc.directory, doc.content_hash)
     if slots is not None:
         return slots
     async with FILLS:
         records = await asyncio.to_thread(storage.read_records, doc.directory)
         schema = await asyncio.to_thread(storage.read_schema, doc.directory)
         slots = await deps.fill(doc.name, doc.filename, schema, records)
-    cache.save_fill(doc.content_hash, slots)
+    cache.save_fill(doc.directory, doc.content_hash, slots)
     return slots
 
 
@@ -176,10 +176,10 @@ async def _index(job: Job, doc: DocIn, slots: DocSlots, deps: JobDeps) -> DocBui
     vectors = None
     if job.mode == "obot":
         key = cache.chunks_key(chunks)
-        vectors = cache.load_vectors(key, job.model)
+        vectors = cache.load_vectors(doc.directory, key, job.model)
         if vectors is None:
             vectors = await deps.embed([c["text"] for c in chunks])
-            cache.save_vectors(key, job.model, vectors)
+            cache.save_vectors(doc.directory, key, job.model, vectors)
     files = await asyncio.to_thread(
         build_index_files, doc.slug, recs, chunks, job.mode, job.model, vectors
     )

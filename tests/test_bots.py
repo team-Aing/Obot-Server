@@ -300,7 +300,7 @@ async def test_delete_bot_returns_204(app, db, client):
     await db.commit()
     si = await sign_in(db, client, user)
 
-    r = await si.client.delete(f"/bots/{bot.bot_id}")
+    r = await si.client.delete(f"/bots/{bot.bot_id}?with_data=true")
     assert r.status_code == 204
 
 

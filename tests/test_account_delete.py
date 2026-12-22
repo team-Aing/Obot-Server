@@ -3,6 +3,7 @@
 import asyncio
 import threading
 
+import numpy as np
 import pytest
 from sqlalchemy import func, select, text
 
@@ -12,6 +13,7 @@ from app.config import get_settings
 from app.documents import service, storage
 from app.errors import ApiError
 from app.models import ApiKey, Bot, Document, PullRequest, Rag, User, UserSession, new_id
+from app.pipeline import cache
 from tests.conftest import make_user, sign_in
 
 CONFIRM = {"confirm": "삭제"}
@@ -135,3 +137,26 @@ async def test_delete_needs_confirm_csrf_and_login(user_client):
     assert (await c.get("/users/me")).status_code == 200
     c.cookies.clear()
     assert (await _delete(c)).status_code == 401
+
+
+@pytest.mark.parametrize("pr_status", ["merged", "open"])
+async def test_deleting_the_last_bot_deletes_its_rag_and_vectors(db, client, pr_status):
+    alice = await make_user(db)
+    rag_id = await _own_everything(db, alice, pr_status)
+    doc_id = await db.scalar(select(Document.doc_id))
+    cache.save_vectors(storage.doc_dir(rag_id, doc_id), "k", "obot-embed", np.zeros((1, 4)))
+    first = await db.scalar(select(Bot.bot_id))
+    second = Bot(bot_id=new_id("bot_"), user_id=alice.user_id, rag_id=rag_id, name="c", slug="c")
+    db.add(second)
+    await db.commit()
+    await sign_in(db, client, alice)
+
+    assert (await client.delete(f"/bots/{first}")).status_code == 204
+    assert await db.scalar(select(Rag.rag_id)) == rag_id  # the other bot still uses it
+    assert storage.doc_dir(rag_id, doc_id).exists()
+
+    assert (await client.delete(f"/bots/{second.bot_id}")).status_code == 409  # not announced
+    assert (await client.delete(f"/bots/{second.bot_id}?with_data=true")).status_code == 204
+    for model in (Rag, Document, Bot, PullRequest, ApiKey):
+        assert await db.scalar(select(func.count()).select_from(model)) == 0, model
+    assert list(get_settings().storage_dir.iterdir()) == []
