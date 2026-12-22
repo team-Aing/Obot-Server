@@ -1,13 +1,17 @@
 """The user's GitHub token: stored encrypted with its refresh token, renewed before it expires
 (spec §4.2). Renewal keeps a signed-in user connected past GitHub's 8-hour token lifetime."""
 
+import logging
 from datetime import timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import keys
+from app.errors import ApiError
 from app.github_client import refresh_user_token
 from app.models import User, utcnow
+
+log = logging.getLogger(__name__)
 
 _MARGIN = timedelta(minutes=5)  # renew early so the token outlives the request that uses it
 
@@ -28,8 +32,8 @@ def _due(user: User) -> bool:
 
 
 async def ensure_fresh(db: AsyncSession, user: User) -> None:
-    """Renew the stored token when it is about to expire. If GitHub refuses, the old token stays and
-    its 401 makes the client ask for a new login (F-06)."""
+    """Renew the stored token when it is about to expire. Best effort, never raises for GitHub: the
+    old token stays, and once expired its 401 makes the client ask for a new login (F-06)."""
     if not _due(user):
         return
     # A refresh token works once: concurrent requests wait here, then see the renewed one
@@ -41,5 +45,7 @@ async def ensure_fresh(db: AsyncSession, user: User) -> None:
                 user.github_refresh_token_enc = None  # dead: do not retry it on every request
             else:
                 store(user, token)
+    except ApiError as e:  # this runs before endpoints' own checks: must not turn them into 502
+        log.warning("GitHub token renewal failed: %s", e.code)
     finally:
         await db.commit()  # release the row lock
