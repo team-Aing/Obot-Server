@@ -1,14 +1,19 @@
-"""Users endpoints: profile and settings (spec §4.2, F-18; §7.3 #35 #36)."""
+"""Users endpoints: profile and settings (spec §4.2, F-18; §7.3 #35–37)."""
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import current_session, current_user, require_csrf
+from app.config import get_settings
 from app.db import get_session
-from app.models import User, UserSession, UserSettings
+from app.documents import storage
+from app.documents.service import lock_for_write
+from app.errors import ErrorRes
+from app.models import Rag, User, UserSession, UserSettings
 from app.routers.rags import BRANCH_RE
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -79,3 +84,33 @@ async def patch_my_settings(
         setattr(row, field, value)
     await db.commit()
     return row
+
+
+class DeleteMeReq(BaseModel):
+    confirm: Literal["삭제"]
+
+
+@router.delete(
+    "/me",
+    status_code=204,
+    summary="Delete the account and everything it owns",
+    responses={409: {"model": ErrorRes}},
+    dependencies=[Depends(require_csrf)],
+)
+async def delete_me(
+    _req: DeleteMeReq,
+    response: Response,
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_session),
+) -> None:
+    await db.refresh(user, with_for_update=True)  # no new RAG can appear while we delete
+    rags = (await db.execute(select(Rag).where(Rag.user_id == user.user_id))).scalars().all()
+    for rag in rags:
+        await lock_for_write(db, rag)  # 409 while a PR job is building from this RAG
+    await db.delete(user)  # the foreign keys cascade to RAGs, documents, bots, keys, sessions
+    await db.commit()
+    for rag in rags:
+        storage.remove_rag(rag.rag_id)
+    response.delete_cookie(
+        get_settings().session_cookie, httponly=True, secure=True, samesite="lax"
+    )
