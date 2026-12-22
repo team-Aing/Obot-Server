@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 import httpx
 from fastapi import APIRouter, Depends, Response
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -133,6 +133,14 @@ async def create_bot(
     user: User = Depends(current_user),
     db: AsyncSession = Depends(get_session),
 ) -> BotCreateRes:
+    if user.role != "admin":
+        await db.execute(select(User).where(User.user_id == user.user_id).with_for_update())
+        bot_count = await db.scalar(
+            select(func.count()).select_from(Bot).where(Bot.user_id == user.user_id)
+        )
+        if bot_count >= 3:
+            raise ApiError(409, "BOT_LIMIT", "봇은 최대 3개까지 만들 수 있어요")
+
     rag = await get_owned_rag(db, req.rag_id, user)
     await keys.lock_rag(db, rag)
     await _rag_docs(db, rag, req.doc_ids)

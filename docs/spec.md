@@ -285,6 +285,7 @@ Static content served by the web client. Server: no work beyond auth endpoints.
 
 ### F-13 Bot list & edit ✅
 - `GET /bots`: per bot — RAG name, document names, endpoint `/obot/bots/{slug}/chat`, status, `pr_number`, plus `pending_count` (bots not yet sent to the repo).
+- `POST /bots`: non-admin users may own at most **3 bots** in total; a 4th creation → 409 `BOT_LIMIT`. Admins have no limit (decided 2026-12-22).
 - `PATCH /bots/{id}` (partial: name, doc_ids, role, tone, language, system_prompt) → `status: modified`; a `draft` bot (never shipped) stays `draft`. Slug is fixed. `doc_ids` non-empty and in the bot's RAG, else 400; tone one of F-11, else 400; `system_prompt` ≤ 10,000 chars. 409 while the RAG's PR is `creating`.
 - "Send PR": `POST /rags/{rag_id}/pull-requests {"type":"bot","bot_id":...}` — branch `obot/bot-{bot_slug}`, changes **only** the bot prompt file. `.env` unchanged.
 - `DELETE /bots/{id}`: deletes from OBot only; code already in the repo remains. Deleting the **last** bot of a RAG deletes the RAG too (decided 2026-12-22): documents, cached vectors, PR records, usage and keys, so its name and repo are free again. The client must say so before the user confirms, and then sends `?with_data=true`; deleting the last bot without it → 409, so a stale page never deletes data unannounced. 409 while the RAG's PR is `creating`.
@@ -357,6 +358,7 @@ Decided 2026-12-22. The web client's help window ("OBot 도우미") asks how to 
 | 403 | `FORBIDDEN` | Not admin, no repo write permission |
 | 404 | `NOT_FOUND` | Missing or not owned |
 | 409 | `CONFLICT` / `BRANCH_EXISTS` / `SLUG_CONFLICT` | PR in progress, duplicate name (two requests at once), branch exists, slug taken in target repo, repo already targeted by another RAG, non-draft cancel |
+| 409 | `BOT_LIMIT` | Non-admin user already owns 3 bots (decided 2026-12-22) |
 | 413 | `FILE_TOO_LARGE` | Upload over limit |
 | 422 | `INVALID_FILE` | Unsupported/unparseable file |
 | 429 | `RATE_LIMITED` | Rate/usage limit |
