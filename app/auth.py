@@ -5,6 +5,7 @@ import secrets
 from datetime import datetime, timedelta
 
 from fastapi import Depends, Request
+from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -61,6 +62,14 @@ async def current_user(
     if user is None:
         raise ApiError(401, "UNAUTHORIZED", "로그인이 필요해요")
     return user
+
+
+async def lock_user(db: AsyncSession, user: User) -> None:
+    """Take the user row lock. Lock RAG rows first when both are needed."""
+    try:
+        await db.refresh(user, with_for_update=True)
+    except InvalidRequestError:  # the account was deleted since the caller loaded it
+        raise ApiError(401, "UNAUTHORIZED", "로그인이 필요해요") from None
 
 
 async def require_admin(user: User = Depends(current_user)) -> User:
