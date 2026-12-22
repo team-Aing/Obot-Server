@@ -298,3 +298,71 @@ async def test_get_github_returns_real_port_when_configured(monkeypatch):
         assert isinstance(result, _RealGitHubPort)
     finally:
         get_settings.cache_clear()
+
+
+async def test_repo_calls_use_the_installation_that_sees_the_repo():
+    fake = _FakeApp()
+    fake.repos["acme/shop"] = {
+        "id": 1,
+        "full_name": "acme/shop",
+        "private": False,
+        "permissions": {"push": True},
+    }
+    fake.get_installation_token = lambda i: _async(f"tok_{i}")  # type: ignore[method-assign]
+
+    async def _get_repo(full_name: str, token: str) -> dict | None:
+        return fake.repos.get(full_name) if token.endswith("_2") else None
+
+    seen: list[str] = []
+
+    async def _branch_exists(full_name: str, branch: str, token: str) -> bool:
+        seen.append(token)
+        return True
+
+    fake.get_repo = _get_repo  # type: ignore[method-assign]
+    fake.branch_exists = _branch_exists  # type: ignore[method-assign]
+    port = _make_port(fake, installation_ids=[1, 2])
+    assert await port.branch_exists("acme/shop", "main") is True
+    assert seen == ["tok_2"]
+
+
+async def _async(v):
+    return v
+
+
+async def test_find_fastapi_app_survives_one_failing_file_and_skips_venv():
+    from app.errors import ApiError
+
+    fake = _FakeApp()
+    fake.trees["acme/shop"] = [
+        {"path": ".venv/lib/x.py", "type": "blob"},
+        {"path": "bad.py", "type": "blob"},
+        {"path": "app/main.py", "type": "blob"},
+    ]
+    fake.files[("acme/shop", "app/main.py")] = "app = FastAPI()\n"
+    fake.files[("acme/shop", ".venv/lib/x.py")] = "app = FastAPI()\n"
+    orig = fake.get_file_content
+
+    async def _flaky(full_name, path, ref, token):
+        if path == "bad.py":
+            raise ApiError(502, "GITHUB_ERROR", "x")
+        return await orig(full_name, path, ref, token)
+
+    fake.get_file_content = _flaky  # type: ignore[method-assign]
+    assert await _make_port(fake).find_fastapi_app("acme/shop", "main") == "app/main.py"
+
+
+async def test_find_fastapi_app_outage_is_not_reported_as_no_app():
+    import pytest
+
+    from app.errors import GitHubUnreachable
+
+    fake = _FakeApp()
+    fake.trees["acme/shop"] = [{"path": "main.py", "type": "blob"}]
+
+    async def _down(*_a):
+        raise GitHubUnreachable()
+
+    fake.get_file_content = _down  # type: ignore[method-assign]
+    with pytest.raises(GitHubUnreachable):
+        await _make_port(fake).find_fastapi_app("acme/shop", "main")

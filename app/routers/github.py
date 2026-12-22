@@ -12,7 +12,7 @@ from app import keys
 from app.auth import current_user
 from app.config import get_settings
 from app.db import get_session
-from app.errors import ApiError
+from app.errors import ApiError, GitHubUnreachable
 from app.github_client import GitHubAppClient
 from app.github_port import GitHubPort, get_github
 from app.models import GithubInstallation, Rag, User, utcnow
@@ -74,12 +74,18 @@ async def list_repos(
     used_repo_ids: set[int] = set(rag_result.scalars().all())
 
     all_repos: list[dict] = []
+    failed = 0
     for inst in installations:
         try:
             repos = await app_client.get_installation_repos(inst.installation_id, user_token)
             all_repos.extend(repos)
+        except GitHubUnreachable:
+            raise
         except ApiError:
-            continue
+            failed += 1
+
+    if failed == len(installations):  # all failed: an empty list would look like "no repos"
+        raise ApiError(502, "GITHUB_ERROR", "GitHub 저장소 목록을 가져오지 못했어요")
 
     # Deduplicate by GitHub repo id
     seen: set[int] = set()

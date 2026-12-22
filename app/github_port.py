@@ -2,6 +2,7 @@
 helper"). Task 2 implements it with the GitHub App (installation tokens, §4.2); tests use a fake.
 Until then `get_github` answers 502 GITHUB_ERROR so nothing pretends to work."""
 
+import asyncio
 import re
 from dataclasses import dataclass
 from typing import Protocol
@@ -15,6 +16,10 @@ from app.auth import current_user
 from app.db import get_session
 from app.errors import ApiError, GitHubUnreachable
 from app.models import GithubInstallation, User
+
+_SKIP_DIRS = {".venv", "venv", "node_modules", "site-packages", "tests", "test", "migrations"}
+_MAX_SCAN = 200  # shortcut: huge repos only get their shallowest 200 .py files scanned
+_SCAN_CONCURRENCY = 8
 
 
 @dataclass(frozen=True)
@@ -76,33 +81,48 @@ class _RealGitHubPort:
         self._token = keys.decrypt_value(access_token_enc)
         self._installation_ids = installation_ids
         self._app = app_client
+        self._repo_cache: dict[str, tuple[str, dict]] = {}
 
-    async def _installation_token(self) -> str:
-        """Return the first valid installation token (or raise 502 if none)."""
+    async def _repo_access(self, full_name: str) -> tuple[str, dict] | None:
+        """Token + repo data from the installation that can actually see `full_name`."""
+        if full_name in self._repo_cache:
+            return self._repo_cache[full_name]
+        for inst_id in self._installation_ids:
+            try:
+                token = await self._app.get_installation_token(inst_id)
+                data = await self._app.get_repo(full_name, token)
+            except GitHubUnreachable:
+                raise  # an outage, not "this installation has no access"
+            except ApiError:
+                continue
+            if data is not None:
+                self._repo_cache[full_name] = (token, data)
+                return token, data
+        return None
+
+    async def _installation_token(self, full_name: str) -> str:
+        """Token of the installation that owns `full_name`; else the first valid one.
+
+        A user can have several installations (personal + orgs); a token from the wrong one
+        gets 404 on the repo, which made repo selection fail at random.
+        """
+        found = await self._repo_access(full_name)
+        if found is not None:
+            return found[0]
         for inst_id in self._installation_ids:
             try:
                 return await self._app.get_installation_token(inst_id)
             except GitHubUnreachable:
-                raise  # an outage, not "this installation has no access"
+                raise
             except ApiError:
                 continue
         raise ApiError(502, "GITHUB_ERROR", "GitHub App 설치를 찾을 수 없어요")
 
     async def get_repo(self, full_name: str) -> RepoInfo | None:
-        # Confirm the App installation can reach this repo.
-        inst_data = None
-        for inst_id in self._installation_ids:
-            try:
-                token = await self._app.get_installation_token(inst_id)
-                inst_data = await self._app.get_repo(full_name, token)
-                if inst_data is not None:
-                    break
-            except GitHubUnreachable:
-                raise  # an outage, not "this installation has no access"
-            except ApiError:
-                continue
-        if inst_data is None:
+        found = await self._repo_access(full_name)
+        if found is None:
             return None
+        inst_data = found[1]
         # Use the user's personal token to get *their* actual push permission.
         # Fall back to App-installation permissions when the user token cannot reach the repo
         # (expired, revoked, or private repo not visible to the personal token).
@@ -118,26 +138,38 @@ class _RealGitHubPort:
         )
 
     async def branch_exists(self, full_name: str, branch: str) -> bool:
-        token = await self._installation_token()
+        token = await self._installation_token(full_name)
         return await self._app.branch_exists(full_name, branch, token)
 
     async def find_fastapi_app(self, full_name: str, ref: str) -> str | None:
-        token = await self._installation_token()
+        token = await self._installation_token(full_name)
         tree = await self._app.get_tree(full_name, ref, token)
-        for item in tree:
-            if item.get("type") != "blob" or not item["path"].endswith(".py"):
-                continue
-            content = await self._app.get_file_content(full_name, item["path"], ref, token)
-            if content and re.search(r"FastAPI\s*\(", content):
-                return item["path"]
-        return None
+        paths = sorted(
+            (i["path"] for i in tree if i.get("type") == "blob" and i["path"].endswith(".py")),
+            key=lambda p: (p.count("/"), p),  # shallow files first: main.py is rarely deep
+        )
+        paths = [p for p in paths if not _SKIP_DIRS.intersection(p.split("/"))][:_MAX_SCAN]
+        sem = asyncio.Semaphore(_SCAN_CONCURRENCY)  # a burst trips GitHub's secondary rate limit
+
+        async def has_fastapi(path: str) -> bool:
+            async with sem:
+                try:
+                    content = await self._app.get_file_content(full_name, path, ref, token)
+                except GitHubUnreachable:
+                    raise  # an outage must surface as 502, not as "no FastAPI app"
+                except ApiError:  # one flaky file must not fail the whole detection
+                    return False
+            return bool(content and re.search(r"FastAPI\s*\(", content))
+
+        hits = await asyncio.gather(*[has_fastapi(p) for p in paths])
+        return next((p for p, hit in zip(paths, hits, strict=True) if hit), None)
 
     async def list_branches(self, full_name: str) -> list[str]:
-        token = await self._installation_token()
+        token = await self._installation_token(full_name)
         return await self._app.list_branches(full_name, token)
 
     async def list_dir(self, full_name: str, ref: str, path: str) -> list[str]:
-        token = await self._installation_token()
+        token = await self._installation_token(full_name)
         items = await self._app.get_contents(full_name, path, ref, token)
         return [item["name"] for item in items]
 
