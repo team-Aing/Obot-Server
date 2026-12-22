@@ -322,7 +322,7 @@ See §9 for the exact file set and rules.
 - Layout (decided 2026-12-21): one `docker-compose.yml` runs `db` (MySQL 8, `127.0.0.1:3306`), `migrate` (`alembic upgrade head`, runs first), `api` (`127.0.0.1:${OBOT_API_PORT}`, default 8000), `web` (the Next.js client from `team-Aing/Obot-client`, built from `OBOT_CLIENT_DIR`, default `../Obot-client`, on `127.0.0.1:${OBOT_WEB_PORT}`, default 3000), and `proxy` (nginx on `OBOT_HTTP_PORT`, `deploy/nginx.conf.template`: `/api/v1/` → API with the prefix stripped, `/` → web). The model servers (obot-embed `:8081`, gemma `:8080`) already run natively on the host and bind `127.0.0.1`, so `api`, `web` and `proxy` use the host network. TLS is terminated in front of the proxy, and login needs HTTPS because the session cookie is `Secure`. The proxy therefore always sends `X-Forwarded-Proto: https` and sets `X-Forwarded-For` to the peer address. It replaces any such headers from the client, because uvicorn trusts only the proxy (`--forwarded-allow-ips 127.0.0.1`). MySQL credentials for the `db` container live in `db.env`, which only `db` reads, so the API never holds the root password. The web client is built with `NEXT_PUBLIC_API_BASE_URL=/api/v1` and renders on the server through `API_INTERNAL_URL=http://127.0.0.1:${OBOT_API_PORT}`. The loopback ports are configurable (`OBOT_API_PORT`, `OBOT_WEB_PORT`) because the server is shared. Every container has a memory limit with no extra swap (`memswap_limit`), and on a small server `MAX_UPLOAD_MB` is lowered rather than the API limit raised, so OBot can never push the kernel into killing a model server. Deploy by hand with `bash scripts/deploy.sh`, which pulls both repos, builds, starts everything, and waits for `/api/v1/health`. The CD workflow (§16.2) comes later.
 - PR pipeline env: `ANTHROPIC_API_KEY` (OBot's own, slot fill), `OBOT_FILL_MODEL` (default `claude-sonnet-5-5`), `OBOT_EMBED_SERVER_URL` + optional `OBOT_EMBED_SERVER_KEY` (internal embedding server, OpenAI-compatible; not a user `obk_` key, no usage records), `OBOT_PUBLIC_URL` (written into generated `config.json` as `obot_base_url`).
 
-### F-18 Settings ❌
+### F-18 Settings ✅ (account deletion ❌)
 - Profile, logout, GitHub installations (`GET /github/installations`), defaults (embedding, answer LLM, PR branch name `obot/setup`), theme, account deletion (`DELETE /users/me` with `{"confirm":"삭제"}` → deletes RAGs, documents, bots, keys; merged code in repos remains).
 
 ---
@@ -397,9 +397,9 @@ Task: **1** = Lee Geonwoo (이건우), **2** = Shin Mingi (신민기). See §14 
 | 31 | GET | `/admin/stats` | F-16 | admin | ✅ | 1 |
 | 32 | GET | `/admin/recent` | F-16 | admin | ✅ | 1 |
 | 33 | POST | `/embed/v1/embeddings` | F-15 | embed key | ✅ | 1 |
-| 34 | GET | `/github/installations` | F-18 | user | ❌ | 2 |
-| 35 | GET | `/users/me/settings` | F-18 | user | ❌ | 2 |
-| 36 | PATCH | `/users/me/settings` | F-18 | user | ❌ | 2 |
+| 34 | GET | `/github/installations` | F-18 | user | ✅ | 2 |
+| 35 | GET | `/users/me/settings` | F-18 | user | ✅ | 2 |
+| 36 | PATCH | `/users/me/settings` | F-18 | user | ✅ | 2 |
 | 37 | DELETE | `/users/me` | F-18 | user | ❌ | 2 |
 | 38 | GET | `/auth/datagsm/login` | F-02 | public | ✅ | 2 |
 | 39 | GET | `/auth/datagsm/callback` | F-02 | public | ✅ | 2 |
@@ -655,7 +655,7 @@ Both login endpoints accept an optional `next` query param (a relative path only
 
 **`GET /github/app/setup?installation_id&setup_action`** — the App's "Setup URL" after install/update. Refresh the user's installations via `GET /user/installations`, then `302` back to the wizard: `next`, else `state` (GitHub returns the install link's `?state=`; the client sets it to the wizard path, e.g. `/bots/new/repo`), else `/`. Both must be a same-site path (`/` not followed by `/` or `\`). When returning to a path, `setup_action=install|update` is appended so the wizard can confirm the new repos. The client opens the install link in the same tab, so the wizard draft (kept per tab) survives the round trip.
 
-#### Settings ❌
+#### Settings ✅ (`DELETE /users/me` ❌)
 
 **`GET /github/installations`**
 ```json
@@ -663,8 +663,9 @@ Both login endpoints accept an optional `next` query param (a relative path only
 ```
 **`GET /users/me/settings`** / **`PATCH /users/me/settings`** (partial)
 ```json
-{"default_embedding":"obot","default_llm":"claude","pr_branch":"obot/setup","theme":"dark"}
+{"default_embedding":"obot","default_llm":"claude","pr_branch":"obot/setup","theme":"system"}
 ```
+The values above are the defaults, returned until the user changes one. `default_embedding`: `obot` | `voyage` | `openai`; `default_llm`: `claude` | `openai` | `obot`; `pr_branch` matches `obot/{slug}`; `theme`: `system` | `light` | `dark`. Unknown fields or values → 400. PATCH returns the full settings. `pr_branch` is only stored; the wizard keeps its own default (§12.0.1).
 **`DELETE /users/me`** — body `{"confirm":"삭제"}` → `204`.
 
 ---

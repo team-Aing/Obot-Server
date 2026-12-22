@@ -1,4 +1,4 @@
-"""GitHub repo/branch listing and app setup (spec F-06, §7.3 endpoints 11, 12, 41)."""
+"""GitHub repo/branch listing and app setup (spec F-06, §7.3 endpoints 11, 12, 34, 41)."""
 
 import asyncio
 import re
@@ -151,6 +151,38 @@ async def list_repo_branches(
         raise ApiError(403, "FORBIDDEN", "저장소에 접근할 수 없어요")
     branches = await gh.list_branches(full_name)
     return {"branches": branches}
+
+
+@router.get("/github/installations")
+async def list_installations(
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_session),
+    app_client: GitHubAppClient = Depends(get_app_client),
+):
+    """The user's GitHub App installations with their repo counts (F-18, §7.3 #34)."""
+    installations = (
+        await db.scalars(
+            select(GithubInstallation)
+            .where(GithubInstallation.user_id == user.user_id)
+            .order_by(GithubInstallation.account)
+        )
+    ).all()
+    if installations and user.github_access_token_enc:
+        try:
+            await github_token.ensure_fresh(db, user)
+            token = keys.decrypt_value(user.github_access_token_enc)
+            for inst in installations:
+                repos = await app_client.get_installation_repos(inst.installation_id, token)
+                inst.repo_count = len(repos)
+        except ApiError:
+            pass  # GitHub is down or the login expired: the last known counts still show
+        await db.commit()
+    return {
+        "installations": [
+            {"account": i.account, "repo_count": i.repo_count} for i in installations
+        ],
+        "install_url": f"https://github.com/apps/{get_settings().github_app_name}/installations/new",
+    }
 
 
 @router.get("/github/app/setup")
