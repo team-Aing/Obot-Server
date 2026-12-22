@@ -38,12 +38,16 @@ async def _send(method: str, url: str, **kw) -> httpx.Response:
 _MAX_PAGES = 10  # shortcut: 1000 items per list, raise if anyone really needs more
 
 
-async def _paged(url: str, headers: dict, key: str | None, err: str) -> list:
+async def _paged(
+    url: str, headers: dict, key: str | None, err: str, *, user_token: bool = False
+) -> list:
     """GET every page (100 each) of a GitHub list; `key` names the wrapper field, if any."""
     items: list = []
     for page in range(1, _MAX_PAGES + 1):
         r = await _send("GET", url, headers=headers, params={"per_page": 100, "page": page})
-        if r.status_code == 401:  # expired/revoked user token: the caller asks the user to log in
+        if (
+            r.status_code == 401 and user_token
+        ):  # expired/revoked login: the caller asks to re-login
             raise ApiError(401, "GITHUB_TOKEN_INVALID", err)
         if r.status_code != 200:
             raise ApiError(502, "GITHUB_ERROR", err)
@@ -117,6 +121,7 @@ class GitHubAppClient:
             _auth(user_token),
             "repositories",
             "GitHub 저장소 목록을 가져오지 못했어요",
+            user_token=True,
         )
 
     async def get_repo(self, full_name: str, token: str) -> dict | None:

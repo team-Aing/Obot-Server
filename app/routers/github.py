@@ -82,7 +82,7 @@ async def list_repos(
         except GitHubUnreachable:
             raise
         except ApiError as e:
-            if e.status == 401:  # GitHub user tokens expire: ask for a fresh login
+            if e.code == "GITHUB_TOKEN_INVALID":  # GitHub user tokens expire: ask for a fresh login
                 return {
                     "repos": [],
                     "github_connected": False,

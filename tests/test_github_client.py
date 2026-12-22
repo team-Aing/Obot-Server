@@ -40,3 +40,23 @@ async def test_outage_is_502_through_the_port_not_403(unreachable, monkeypatch):
     with pytest.raises(ApiError) as e:
         await port.get_repo("acme/shop")  # before: None, which callers turn into 403
     assert e.value.status == 502 and e.value.message == "GitHub에 연결하지 못했어요"
+
+
+async def test_401_is_a_login_problem_only_for_the_user_token(monkeypatch):
+    import httpx
+    import pytest
+
+    from app import github_client
+    from app.errors import ApiError
+
+    async def _send_401(*_a, **_k):
+        return httpx.Response(401, json={"message": "Bad credentials"})
+
+    monkeypatch.setattr(github_client, "_send", _send_401)
+    client = github_client.GitHubAppClient()
+    with pytest.raises(ApiError) as repos:
+        await client.get_installation_repos(1, "user-tok")
+    assert repos.value.code == "GITHUB_TOKEN_INVALID"
+    with pytest.raises(ApiError) as branches:
+        await client.list_branches("acme/shop", "inst-tok")
+    assert (branches.value.status, branches.value.code) == (502, "GITHUB_ERROR")
