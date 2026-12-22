@@ -1,5 +1,6 @@
 """POST /guide/chat (F-19, #46). The guide chatbot is faked; no network."""
 
+import asyncio
 import json
 import logging
 
@@ -92,14 +93,54 @@ async def test_a_failing_chatbot_is_503_and_leaks_nothing(client, bot, caplog, r
     assert ASK["message"] not in caplog.text
 
 
-async def test_not_configured_or_busy_is_503(client, bot, monkeypatch):
-    for _ in range(3):
-        await guide.SLOTS.acquire()
-    try:
-        assert (await client.post(URL, json=ASK)).status_code == 503
-    finally:
-        for _ in range(3):
-            guide.SLOTS.release()
+async def test_one_caller_cannot_hold_every_slot(client, bot, db, monkeypatch):
+    monkeypatch.setattr(guide, "WINDOWS", ())
+    release, started = asyncio.Event(), asyncio.Queue()
+
+    async def slow_answer(*_):
+        started.put_nowait(1)
+        await release.wait()
+        return "답"
+
+    async def start():
+        task = asyncio.create_task(client.post(URL, json=ASK))
+        await asyncio.wait_for(started.get(), 5)
+        return task
+
+    monkeypatch.setattr(guide, "_ask", slow_answer)
+    tasks = [await start(), await start()]
+    assert (await client.post(URL, json=ASK)).status_code == 503  # 2 for this caller
+    await sign_in(db, client, await make_user(db))
+    tasks.append(await start())
+    assert (await client.post(URL, json=ASK)).status_code == 503  # 3 in total
+    release.set()
+    assert [r.status_code for r in await asyncio.gather(*tasks)] == [200] * 3
+    assert guide.ACTIVE == []
+
+
+async def test_a_slow_chatbot_is_cut_off_and_frees_its_slot(client, bot, monkeypatch):
+    async def never(_):
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(guide, "TIMEOUT_S", 0.01)
+    http = httpx.AsyncClient(transport=httpx.MockTransport(never))
+    client._transport.app.dependency_overrides[shared_http] = lambda: http
+    assert (await client.post(URL, json=ASK)).status_code == 503
+    assert guide.ACTIVE == []
+
+
+async def test_other_websites_cannot_post_without_a_preflight(client, bot):
+    r = await client.post(URL, content=json.dumps(ASK), headers={"Content-Type": "text/plain"})
+    assert (r.status_code, r.json()["error"]["code"]) == (400, "VALIDATION_ERROR")
+    assert bot.calls == []
+
+
+async def test_a_long_answer_is_cut(client, bot):
+    bot.reply = httpx.Response(200, json={"answer": "가" * (guide.MAX_ANSWER + 1)})
+    assert len((await client.post(URL, json=ASK)).json()["answer"]) == guide.MAX_ANSWER
+
+
+async def test_not_configured_is_503(client, bot, monkeypatch):
     monkeypatch.setenv("OBOT_GUIDE_URL", "")
     get_settings.cache_clear()
     assert (await client.post(URL, json=ASK)).status_code == 503

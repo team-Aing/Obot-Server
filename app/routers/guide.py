@@ -28,7 +28,11 @@ router = APIRouter(prefix="/guide", tags=["guide"])
 MAX_BODY = 65_536  # the longest valid Korean request is about 20 KB
 MAX_ANSWER = 4000
 TIMEOUT_S = 60.0
-SLOTS = asyncio.Semaphore(3)  # the guide must leave model capacity to the users' own chatbots
+# answers at a time: the guide must leave model capacity to the users' own chatbots, and one caller
+# must not hold every slot (2, not 1: a school shares one address).
+# shortcut: the chatbot may keep working after TIMEOUT_S; cap it there if the model gets crowded
+MAX_ACTIVE, MAX_ACTIVE_PER_CALLER = 3, 2
+ACTIVE: list[str] = []  # the caller of each answer in progress
 
 
 class Turn(BaseModel):
@@ -75,6 +79,17 @@ def _admit(caller: str) -> None:
         w.counts[caller] += 1
 
 
+def _is_busy(caller: str) -> bool:
+    return len(ACTIVE) >= MAX_ACTIVE or ACTIVE.count(caller) >= MAX_ACTIVE_PER_CALLER
+
+
+def _require_json(request: Request) -> None:
+    """Another website cannot send this type without a CORS preflight, which this API never grants:
+    its visitors must not use up the limits."""
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        raise ApiError(400, "VALIDATION_ERROR", "Content-Type은 application/json이어야 해요")
+
+
 def _caller(request: Request, user: User | None) -> str:
     """The user, else the client address (the proxy sets it; a client cannot choose it)."""
     if user:
@@ -115,10 +130,14 @@ async def guide_chat(
     client: httpx.AsyncClient = Depends(shared_http),
 ) -> GuideRes:
     await db.commit()  # give the connection back: the body and the answer can be slow
+    _require_json(request)
     req = await metered.read_json(request, GuideReq, MAX_BODY)
-    url = get_settings().obot_guide_url
-    if not url or SLOTS.locked():
+    url, caller = get_settings().obot_guide_url, _caller(request, user)
+    if not url or _is_busy(caller):
         raise _unavailable()
-    _admit(_caller(request, user))
-    async with SLOTS:
+    _admit(caller)
+    ACTIVE.append(caller)  # no await since _is_busy, so requests cannot slip past it together
+    try:
         return GuideRes(answer=await _ask(client, url, req))
+    finally:
+        ACTIVE.remove(caller)
