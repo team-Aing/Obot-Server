@@ -884,7 +884,7 @@ The generated code picks the answer LLM by which key is set.
 | Document slug | From filename |
 | Slug collisions | Unique per target repo; auto-rename before first merge, 409 after (§5.3) |
 | Rate / usage limits | Embedding and OBot LLM limits per RAG and key kind (requests/min, tokens/day, free tier) are set after testing, before release (decided 2026-12-11). Build the env-configured mechanism; no limit is enforced until values are set |
-| RAGs per repo | One RAG per target repo (option A, decided 2026-12-11). Hold from target save in any status, unique GitHub repo id, released by target change / draft delete / account delete (F-06). `PUT /rags/{id}/target` returns 409 if another RAG targets it; add documents to that RAG instead (F-06) |
+| RAGs per repo | One RAG per target repo (option A, decided 2026-12-11). Hold from target save in any status, unique GitHub repo id, released by target change / RAG delete (§7.3) / account delete (F-06). `PUT /rags/{id}/target` returns 409 if another RAG targets it; add documents to that RAG instead (F-06) |
 | GitHub App permissions | Minimum for PRs: `contents: write`, `pull_requests: write`, `metadata: read` |
 | User embedding | Any OpenAI-compatible endpoint, user's responsibility; OBot keeps no provider list |
 | User-mode embedding timing | At user service startup, cached locally |
