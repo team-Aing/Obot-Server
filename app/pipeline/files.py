@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass, field
 
 from app.config import get_settings
-from app.fastapi_app import find_app, split_lines
+from app.fastapi_app import find_app, is_python, split_lines
 from app.routers.rags import ENV_KEYS
 from app.slugs import SLUG_RE
 from app.templating import REQUIRED_PACKAGES, DocSlots, fixed_files, render_document
@@ -52,8 +52,10 @@ def _pkg_name(spec: str) -> str:
 
 def add_router_lines(text: str) -> str | None:
     """The 2 router lines (§9): the import after the last top-level import, include_router right
-    after the `app = FastAPI(...)` statement, also inside a `create_app()`. None if present already
-    or there is no app."""
+    after the `app = FastAPI(...)` statement, also inside a `create_app()`. None if present already,
+    there is no app, or the result would not be valid Python."""
+    bom = "\ufeff" if text.startswith("\ufeff") else ""
+    text = text.removeprefix(bom)
     app = find_app(text)
     if app is None:
         return None
@@ -65,7 +67,8 @@ def add_router_lines(text: str) -> str | None:
         lines.insert(app.end_line, app.indent + include)
     if ROUTER_IMPORT not in present:  # above the app, so its line number is still right
         lines.insert(app.import_line, ROUTER_IMPORT)
-    return nl.join(lines) + nl if len(lines) > size else None
+    new = nl.join(lines) + nl
+    return bom + new if len(lines) > size and is_python(new) else None
 
 
 def add_env_names(text: str | None, names: list[str]) -> str | None:

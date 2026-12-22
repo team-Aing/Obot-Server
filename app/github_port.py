@@ -160,7 +160,7 @@ class _RealGitHubPort:
                     raise  # an outage must surface as 502, not as "no FastAPI app"
                 except ApiError:  # one flaky file must not fail the whole detection
                     return None
-            return find_app(content or "")
+                return await asyncio.to_thread(find_app, (content or "").removeprefix("\ufeff"))
 
         apps = await asyncio.gather(*[app_in(p) for p in paths])
         hits = [(app.nested, i) for i, app in enumerate(apps) if app]  # module-level apps first

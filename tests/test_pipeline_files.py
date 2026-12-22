@@ -57,6 +57,11 @@ def test_router_lines_inside_an_app_factory(nl):
     assert f.add_router_lines(once) is None
 
 
+def test_router_keeps_a_bom_at_the_start():
+    text = "\ufeffdef create_app():\n    from fastapi import FastAPI\n    app = FastAPI()\n"
+    assert f.add_router_lines(text).startswith(f"\ufeff{f.ROUTER_IMPORT}\ndef create_app():\n")
+
+
 def test_router_prefers_the_module_level_app_and_ignores_docstrings():
     text = '"""Usage:\n    app = FastAPI()\n"""\nfrom fastapi import FastAPI\n\n'
     text += "def demo():\n    api = FastAPI()\n\napp: FastAPI = FastAPI()\n"
@@ -74,6 +79,9 @@ def test_router_prefers_the_module_level_app_and_ignores_docstrings():
         "if x: app = FastAPI()\n",
         "app = FastAPI(); run(app)\n",
         "app = FastAPI(\n",
+        "if x:\n    app = FastAPI()\nelse:\n    app = FastAPI(title='y')\n",
+        "import os; X = (\n    1,\n)\napp = FastAPI()\n",
+        "app = FastAPI()\n" + "#" * 200_000,
     ],
 )
 def test_router_is_not_added_where_a_line_would_not_fit(text):

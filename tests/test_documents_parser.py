@@ -1,4 +1,5 @@
 import json
+import time
 
 import pytest
 
@@ -70,6 +71,16 @@ def test_csv_extra_cells_invalid(tmp_path):
 def test_data_that_would_be_lost_is_rejected(tmp_path, fmt, text, name):
     with pytest.raises(ParseError, match=name):
         parse_file(_write(tmp_path, f"a.{fmt}", text), fmt)
+
+
+def test_wide_csv_headers_stay_fast_and_messages_short(tmp_path):
+    commas = _write(tmp_path, "a.csv", "a" + "," * 100_000 + "\n1\n")
+    start = time.monotonic()
+    assert parse_file(commas, "csv") == [{"a": 1}]
+    assert time.monotonic() - start < 5  # quadratic lookups took minutes
+    names = ",".join(f"c{i}" for i in range(50))
+    with pytest.raises(ParseError, match="외 45개"):
+        parse_file(_write(tmp_path, "b.csv", f"{names},{names}\n1\n"), "csv")
 
 
 def test_csv_empty_unnamed_columns_are_dropped(tmp_path):

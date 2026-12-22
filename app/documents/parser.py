@@ -56,8 +56,9 @@ def _reject_duplicates(names: list[str], what: str) -> None:
     """Two fields with one name: keeping only the last would silently lose data."""
     if len(set(names)) == len(names):
         return
-    twice = ", ".join(f"‘{n[:50]}’" for n, count in Counter(names).items() if count > 1)
-    raise ParseError(f"{what} 이름이 겹쳐요: {twice}. 이름을 서로 다르게 바꿔서 다시 올려 주세요")
+    twice = [f"‘{n[:50]}’" for n, count in Counter(names).items() if count > 1]
+    shown = ", ".join(twice[:5]) + (f" 외 {len(twice) - 5}개" if len(twice) > 5 else "")
+    raise ParseError(f"{what} 이름이 겹쳐요: {shown}. 이름을 서로 다르게 바꿔서 다시 올려 주세요")
 
 
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -127,11 +128,11 @@ def _read_csv(text: str, _progress: Callable[[int], None]) -> list[dict[str, Any
     if not header or not any(h.strip() for h in header):
         raise ParseError("CSV 첫 줄에 헤더가 필요해요")
     _reject_duplicates([h for h in header if h.strip()], "열")
-    unnamed = [i for i, h in enumerate(header) if not h.strip()]
+    unnamed = {i for i, h in enumerate(header) if not h.strip()}
     if len(unnamed) > 1:  # Excel often exports empty columns: tell them apart to drop them below
         header = reader.fieldnames = [i if i in unnamed else h for i, h in enumerate(header)]
     else:
-        unnamed = []
+        unnamed = set()
     rows = []
     try:
         for row in reader:

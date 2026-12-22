@@ -21,7 +21,7 @@ Core principles:
 - **Keys never go into PRs.** Only key *names* are written to `.env.example`.
 - **Claude / GPT / Gemini keys never reach OBot.** With `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY`, answer generation runs inside the user's service with the user's own key. Choosing the OBot LLM (`OBOT_LLM_KEY`, §9.3) is the one opt-in case where questions and retrieved context are sent to OBot for generation.
 - **Minimal footprint on user code.** The only edits to existing user files are 2 router lines in the FastAPI app file, dependency additions, missing key names in `.env.example`, the `*.npy` lines in `.gitattributes` (`obot` mode), and the `.obot_cache/` entry in `.gitignore` (`user` mode), all idempotent (§9). If no FastAPI app is found, the router file is not touched.
-- **Outbound calls from the generated chatbot:** embedding (OBot or the user's endpoint) and the answer LLM the user configured (Claude, GPT, or the OBot LLM). Nothing else.
+- **Outbound calls from the generated chatbot:** embedding (OBot or the user's endpoint) and the answer LLM the user configured (Claude, GPT, Gemini, or the OBot LLM). Nothing else.
 
 ### 1.1 System components
 
@@ -232,7 +232,7 @@ Static content served by the web client. Server: no work beyond auth endpoints.
 
 ### F-06 RAG wizard ③ — repo & branch ✅
 - `GET /github/repos` lists repos accessible through the user's GitHub App installations: `full_name`, `default_branch`, `private`, `language`, `fastapi_app` (path or `null`), `pushed_at`, `recently_used`. Recently used first. Supports `page`, `q`. No repos → `repos: []` + `install_url`. No linked GitHub identity, or a stored GitHub user token that GitHub rejects (expired/revoked, 401) → `repos: []`, `github_connected: false`, `connect_url` (the client sends the user to log in again).
-- FastAPI detection: find the file with an `app = FastAPI()` statement (e.g. `app/main.py`) that the router lines can follow: at module level first, else inside a function such as `create_app()`. `null` if there is none (also for `return FastAPI()`, which leaves no variable to edit).
+- FastAPI detection: find the file with an `app = FastAPI()` statement (e.g. `app/main.py`) that the router lines can follow: at module level first, else inside a function such as `create_app()`. `null` if there is none, the file is over 200,000 characters, or it is not valid Python 3.12 (also for `return FastAPI()`, which leaves no variable to edit).
 - `GET /github/repos/{owner}/{repo}/branches` lists branches.
 - `PUT /rags/{id}/target` saves `repo`, `base_branch`, `head_branch` (default `obot/{romanized-name}`), `auto_router`.
   - Draft only (else 400). The RAG needs a name first (F-05) unless `head_branch` is given. `head_branch` must match `obot/{slug}` and never equal `base_branch`; `base_branch` must be a valid git ref name and exist (else 400). The default branch slug is cut to 200 characters at a hyphen; if the name romanizes to nothing it falls back to `obot/{rag-id}`. A repo the GitHub App cannot reach is treated like no write permission (403).
