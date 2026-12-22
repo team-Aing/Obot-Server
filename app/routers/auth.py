@@ -23,7 +23,7 @@ from app.oauth_state import consume_state, create_state
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
-_NEXT_RE = re.compile(r"^/(?!/).*")
+_NEXT_RE = re.compile(r"^/(?![/\\]).*")
 
 
 def _derive_code_verifier(raw_state: str) -> str:
@@ -37,6 +37,12 @@ def _pkce_challenge(verifier: str) -> str:
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
 
 
+def _callback_base(request: Request) -> str:
+    """Return the base URL for OAuth callbacks, preferring OBOT_PUBLIC_URL when set."""
+    pub = get_settings().obot_public_url
+    return pub if pub else str(request.base_url).rstrip("/")
+
+
 async def get_github_http() -> AsyncIterator[httpx.AsyncClient]:
     async with httpx.AsyncClient() as client:
         yield client
@@ -45,6 +51,18 @@ async def get_github_http() -> AsyncIterator[httpx.AsyncClient]:
 async def get_datagsm_http() -> AsyncIterator[httpx.AsyncClient]:
     async with httpx.AsyncClient() as client:
         yield client
+
+
+async def _provider_json(request, code: str, message: str) -> dict:
+    """One OAuth provider call: network errors, non-200 and non-JSON replies all become 502."""
+    try:
+        res = await request
+        data = res.json() if res.status_code == 200 else None
+    except (httpx.HTTPError, ValueError):
+        data = None
+    if not isinstance(data, dict):
+        raise ApiError(502, code, message)
+    return data
 
 
 @router.get("/github/login")
@@ -64,40 +82,52 @@ async def github_login(
 
 @router.get("/github/callback")
 async def github_callback(
-    code: str = Query(...),
     state: str = Query(...),
+    code: str | None = Query(None),
+    error: str | None = Query(None),
     db: AsyncSession = Depends(get_session),
     github_http: httpx.AsyncClient = Depends(get_github_http),
 ) -> RedirectResponse:
+    if error or not code:
+        raise ApiError(400, "GITHUB_ERROR", "GitHub 인증에 실패했어요")
     state_row = await consume_state(db, state, "github")
     cfg = get_settings()
 
     # Exchange code for access token
-    token_res = await github_http.post(
-        "https://github.com/login/oauth/access_token",
-        json={
-            "client_id": cfg.github_client_id,
-            "client_secret": cfg.github_client_secret,
-            "code": code,
-        },
-        headers={"Accept": "application/json"},
+    exchange_failed = "GitHub 토큰 교환에 실패했어요"
+    token = await _provider_json(
+        github_http.post(
+            "https://github.com/login/oauth/access_token",
+            json={
+                "client_id": cfg.github_client_id,
+                "client_secret": cfg.github_client_secret,
+                "code": code,
+            },
+            headers={"Accept": "application/json"},
+        ),
+        "GITHUB_ERROR",
+        exchange_failed,
     )
-    if token_res.status_code != 200 or not (access_token := token_res.json().get("access_token")):
-        raise ApiError(502, "GITHUB_ERROR", "GitHub 토큰 교환에 실패했어요")
+    if not (access_token := token.get("access_token")):
+        raise ApiError(502, "GITHUB_ERROR", exchange_failed)
 
     # Fetch GitHub user profile
-    user_res = await github_http.get(
-        "https://api.github.com/user",
-        headers={
-            "Authorization": f"token {access_token}",
-            "Accept": "application/vnd.github.v3+json",
-        },
+    profile_failed = "GitHub 사용자 정보를 가져오지 못했어요"
+    gh = await _provider_json(
+        github_http.get(
+            "https://api.github.com/user",
+            headers={
+                "Authorization": f"token {access_token}",
+                "Accept": "application/vnd.github.v3+json",
+            },
+        ),
+        "GITHUB_ERROR",
+        profile_failed,
     )
-    if user_res.status_code != 200:
-        raise ApiError(502, "GITHUB_ERROR", "GitHub 사용자 정보를 가져오지 못했어요")
-    gh = user_res.json()
-    github_id: int = gh["id"]
-    github_login_name: str = gh["login"]
+    github_id = gh.get("id")
+    github_login_name = gh.get("login")
+    if not isinstance(github_id, int) or not isinstance(github_login_name, str):
+        raise ApiError(502, "GITHUB_ERROR", profile_failed)
     enc_token = keys.encrypt_value(access_token)
 
     if state_row.user_id:
@@ -139,6 +169,8 @@ async def github_callback(
 
     if github_login_name.lower() in cfg.admin_github_logins:
         user.role = "admin"
+    elif user.role == "admin":  # taken off ADMIN_GITHUB_LOGINS: the next login drops the role
+        user.role = "user"
 
     user.github_access_token_enc = enc_token
     session_token = await create_session(db, user)
@@ -185,7 +217,7 @@ async def datagsm_login(
     code_verifier = _derive_code_verifier(raw)
     code_challenge = _pkce_challenge(code_verifier)
     cfg = get_settings()
-    redirect_uri = str(request.base_url).rstrip("/") + "/auth/datagsm/callback"
+    redirect_uri = _callback_base(request) + "/auth/datagsm/callback"
     url = (
         cfg.datagsm_auth_url
         + "?"
@@ -194,7 +226,7 @@ async def datagsm_login(
                 "client_id": cfg.datagsm_client_id,
                 "redirect_uri": redirect_uri,
                 "response_type": "code",
-                "scope": "openid profile",
+                "scope": "openid datagsm:account_read datagsm:student_read",
                 "state": raw,
                 "code_challenge": code_challenge,
                 "code_challenge_method": "S256",
@@ -207,42 +239,52 @@ async def datagsm_login(
 @router.get("/datagsm/callback")
 async def datagsm_callback(
     request: Request,
-    code: str = Query(...),
     state: str = Query(...),
+    code: str | None = Query(None),
+    error: str | None = Query(None),
     db: AsyncSession = Depends(get_session),
     datagsm_http: httpx.AsyncClient = Depends(get_datagsm_http),
 ) -> RedirectResponse:
+    if error or not code:
+        raise ApiError(400, "DATAGSM_ERROR", "DataGSM 인증에 실패했어요")
     state_row = await consume_state(db, state, "datagsm")
     code_verifier = _derive_code_verifier(state)
     cfg = get_settings()
-    redirect_uri = str(request.base_url).rstrip("/") + "/auth/datagsm/callback"
+    redirect_uri = _callback_base(request) + "/auth/datagsm/callback"
 
     # Exchange code for access token
-    token_res = await datagsm_http.post(
-        cfg.datagsm_token_url,
-        data={
-            "grant_type": "authorization_code",
-            "code": code,
-            "redirect_uri": redirect_uri,
-            "client_id": cfg.datagsm_client_id,
-            "client_secret": cfg.datagsm_client_secret,
-            "code_verifier": code_verifier,
-        },
+    exchange_failed = "DataGSM 토큰 교환에 실패했어요"
+    token = await _provider_json(
+        datagsm_http.post(
+            cfg.datagsm_token_url,
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": redirect_uri,
+                "client_id": cfg.datagsm_client_id,
+                "client_secret": cfg.datagsm_client_secret,
+                "code_verifier": code_verifier,
+            },
+        ),
+        "DATAGSM_ERROR",
+        exchange_failed,
     )
-    if token_res.status_code != 200 or not (access_token := token_res.json().get("access_token")):
-        raise ApiError(502, "DATAGSM_ERROR", "DataGSM 토큰 교환에 실패했어요")
+    if not (access_token := token.get("access_token")):
+        raise ApiError(502, "DATAGSM_ERROR", exchange_failed)
 
     # Fetch user info
-    user_res = await datagsm_http.get(
-        cfg.datagsm_userinfo_url,
-        headers={"Authorization": f"Bearer {access_token}"},
+    info_failed = "DataGSM 사용자 정보를 가져오지 못했어요"
+    info = await _provider_json(
+        datagsm_http.get(
+            cfg.datagsm_userinfo_url,
+            headers={"Authorization": f"Bearer {access_token}"},
+        ),
+        "DATAGSM_ERROR",
+        info_failed,
     )
-    if user_res.status_code != 200:
-        raise ApiError(502, "DATAGSM_ERROR", "DataGSM 사용자 정보를 가져오지 못했어요")
-    info = user_res.json()
-    sub: str | None = info.get("sub")
-    if not sub:
-        raise ApiError(502, "DATAGSM_ERROR", "DataGSM 사용자 정보를 가져오지 못했어요")
+    sub = info.get("sub")
+    if not sub or not isinstance(sub, str):
+        raise ApiError(502, "DATAGSM_ERROR", info_failed)
     student = info.get("student") or {}
     teacher = info.get("teacher") or {}
     name = student.get("name") or teacher.get("name") or info.get("email", sub)

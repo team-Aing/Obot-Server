@@ -3,11 +3,13 @@
 import hashlib
 import hmac
 import json
+from collections import OrderedDict
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app import keys
 from app.config import get_settings
 from app.db import get_sessionmaker
 from app.errors import ApiError
@@ -22,12 +24,42 @@ def get_db_factory() -> async_sessionmaker[AsyncSession]:
 
 def _verify_signature(body: bytes, signature: str | None) -> bool:
     secret = get_settings().github_webhook_secret
-    if not secret:
-        return True
-    if not signature:
+    if not secret or not signature:  # fail closed: an unsigned event could fake a merge (§10)
         return False
     expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected, signature)
+
+
+MAX_BODY = 25 * 1024 * 1024  # GitHub caps webhook payloads at 25 MB
+
+
+async def _read_capped(request: Request) -> bytes:
+    """The whole body is needed for the HMAC, but an unsigned client must not fill memory."""
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_BODY:
+            raise ApiError(413, "FILE_TOO_LARGE", "웹훅 본문이 너무 커요")
+    return bytes(body)
+
+
+# shortcut: per process and lost on restart (one worker, F-17); the handlers are idempotent anyway,
+# so a repeat after a restart only redoes the same writes. Use a table if workers ever multiply.
+_handled: OrderedDict[str, None] = OrderedDict()
+HANDLED_MAX = 10_000
+
+
+def _mark_handled(delivery: str | None) -> None:
+    if delivery:
+        _handled[delivery] = None
+        while len(_handled) > HANDLED_MAX:
+            _handled.popitem(last=False)
+
+
+async def _handle_once(handler, payload: dict, db_factory, delivery: str | None) -> None:
+    """Marked only after success, so a redelivery of a failed event still runs."""
+    await handler(payload, db_factory)
+    _mark_handled(delivery)
 
 
 @router.post("/github/webhook", status_code=204)
@@ -36,17 +68,52 @@ async def github_webhook(
     background_tasks: BackgroundTasks,
     x_hub_signature_256: str | None = Header(None),
     x_github_event: str | None = Header(None),
+    x_github_delivery: str | None = Header(None),
     db_factory: async_sessionmaker[AsyncSession] = Depends(get_db_factory),
 ) -> Response:
-    body = await request.body()
+    body = await _read_capped(request)
     if not _verify_signature(body, x_hub_signature_256):
         raise ApiError(401, "UNAUTHORIZED", "서명이 맞지 않아요")
-    payload = json.loads(body)
-    if x_github_event == "pull_request":
-        background_tasks.add_task(_on_pull_request, payload, db_factory)
-    elif x_github_event in ("installation", "installation_repositories"):
-        background_tasks.add_task(_on_installation, payload, db_factory)
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        raise ApiError(400, "VALIDATION_ERROR", "웹훅 본문이 JSON이 아니에요") from None
+    if x_github_delivery in _handled:  # GitHub redelivers with the same id
+        return Response(status_code=204)
+    handler = {
+        "pull_request": _on_pull_request,
+        "installation": _on_installation,
+        "installation_repositories": _on_installation,
+    }.get(x_github_event or "")
+    if handler:
+        background_tasks.add_task(_handle_once, handler, payload, db_factory, x_github_delivery)
     return Response(status_code=204)
+
+
+async def _find_pr(
+    db: AsyncSession, head_branch: str, repo_name: str, number: int | None
+) -> tuple[PullRequest | None, Rag | None]:
+    """The OBot PR with this number and branch in this repo, locked. Branch names repeat across
+    repos and forks, so all three must match; a `creating` row with no number yet has no PR on
+    GitHub. "creating" with a number: an update is being pushed to the open PR (Task 1 job)."""
+    live = ("open", "creating")
+    if number is None:
+        return None, None
+    result = await db.execute(
+        select(PullRequest).where(
+            PullRequest.number == number,
+            PullRequest.branch == head_branch,
+            PullRequest.status.in_(live),
+        )
+    )
+    for pr in result.scalars().all():
+        rag = await db.get(Rag, pr.rag_id)
+        if rag is None or (rag.target or {}).get("repo", "").lower() != repo_name:
+            continue
+        await keys.lock_rag(db, rag)  # serializes with the PR job's own status writes
+        await db.refresh(pr)
+        return (pr, rag) if pr.status in live else (None, None)
+    return None, None
 
 
 async def _on_pull_request(payload: dict, db_factory: async_sessionmaker[AsyncSession]) -> None:
@@ -56,26 +123,25 @@ async def _on_pull_request(payload: dict, db_factory: async_sessionmaker[AsyncSe
     pr_data = payload.get("pull_request", {})
     head_branch: str = pr_data.get("head", {}).get("ref", "")
     merged: bool = pr_data.get("merged", False)
+    repo_name: str = (payload.get("repository") or {}).get("full_name", "").lower()
+    head_repo = ((pr_data.get("head") or {}).get("repo") or {}).get("full_name", "").lower()
+    if head_repo and head_repo != repo_name:
+        return  # a fork's PR: OBot only pushes branches to the repo itself
+    number = pr_data.get("number")
 
     async with db_factory() as db:
-        result = await db.execute(
-            select(PullRequest).where(
-                PullRequest.branch == head_branch,
-                PullRequest.status == "open",
-            )
+        pr, rag = await _find_pr(
+            db, head_branch, repo_name, number if isinstance(number, int) else None
         )
-        pr = result.scalars().first()
         if pr is None:
-            await db.commit()
-            return
-
-        rag = await db.get(Rag, pr.rag_id)
-        if rag is None:
             await db.commit()
             return
 
         if merged:
             pr.status = "merged"
+            # clear only the folders this PR removed; later deletions stay pending
+            removed = set(pr.removed_slugs or [])
+            rag.deleted_slugs = [s for s in rag.deleted_slugs or [] if s not in removed]
 
             for doc_id in pr.doc_ids or []:
                 doc = await db.get(Document, doc_id)
@@ -95,7 +161,7 @@ async def _on_pull_request(payload: dict, db_factory: async_sessionmaker[AsyncSe
 
             for bot_id in pr.bot_ids or []:
                 bot = await db.get(Bot, bot_id)
-                if bot:
+                if bot and bot.status == "pr_open":  # edited since the push: stays `modified`
                     bot.status = "merged"
 
         else:

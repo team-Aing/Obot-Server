@@ -99,6 +99,11 @@ async def test_login_invalid_next_is_400(gh_client):
     assert r.status_code == 400
 
 
+async def test_login_backslash_next_is_400(gh_client):
+    r = await gh_client.get("/auth/github/login?next=/\\evil.com", follow_redirects=False)
+    assert r.status_code == 400
+
+
 async def test_login_root_next_accepted(gh_client):
     r = await gh_client.get("/auth/github/login?next=/", follow_redirects=False)
     assert r.status_code == 302
@@ -312,3 +317,60 @@ async def test_me_github_connected_false_for_datagsm_user(app, db: AsyncSession)
     body = r.json()
     assert body["github_connected"] is False
     assert body["datagsm_connected"] is True
+
+
+class _BrokenGitHub(httpx.AsyncBaseTransport):
+    def __init__(self, failure: str):
+        self.failure = failure
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/login/oauth/access_token":
+            if self.failure == "network":
+                raise httpx.ConnectError("down", request=request)
+            if self.failure == "html":
+                return httpx.Response(200, content=b"<html>maintenance</html>")
+            return httpx.Response(200, json={"access_token": "ghu_test"})
+        if self.failure == "profile":
+            return httpx.Response(200, json={"message": "no id here"})
+        return httpx.Response(200, json=["not", "an", "object"])
+
+
+@pytest.mark.parametrize("failure", ["network", "html", "profile", "list"])
+async def test_callback_bad_github_reply_is_502_not_500(app, db: AsyncSession, failure):
+    from app.routers.auth import get_github_http
+
+    async def dep():
+        async with httpx.AsyncClient(transport=_BrokenGitHub(failure)) as client:
+            yield client
+
+    app.dependency_overrides[get_github_http] = dep
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        raw = await create_state(db, "github")
+        await db.commit()
+        r = await c.get(f"/auth/github/callback?code=x&state={raw}", follow_redirects=False)
+    assert r.status_code == 502 and r.json()["error"]["code"] == "GITHUB_ERROR"
+
+
+async def test_admin_removed_from_env_loses_role_on_next_login(app, db: AsyncSession, monkeypatch):
+    from app.routers.auth import get_github_http
+
+    app.dependency_overrides[get_github_http] = _gh_dep(github_id=99, login="admin_gh")
+
+    async def login():
+        get_settings.cache_clear()
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as c:
+            raw = await create_state(db, "github")
+            await db.commit()
+            await c.get(f"/auth/github/callback?code=abc&state={raw}", follow_redirects=False)
+        user = (await db.execute(select(User).where(User.github_id == 99))).scalars().first()
+        await db.refresh(user)
+        return user.role
+
+    monkeypatch.setenv("ADMIN_GITHUB_LOGINS", "admin_gh")
+    assert await login() == "admin"
+    monkeypatch.setenv("ADMIN_GITHUB_LOGINS", "")
+    assert await login() == "user"

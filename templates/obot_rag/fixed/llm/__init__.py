@@ -17,6 +17,13 @@ class LLMError(Exception):
     pass
 
 
+class LLMBusy(LLMError):
+    """The provider is overloaded or rate-limited (429, 503, 529): worth retrying shortly."""
+
+
+BUSY_STATUSES = {429, 503, 529}
+
+
 def strip_code_fence(text: str) -> str:
     """Remove a Markdown code fence wrapping the whole reply, if any."""
     match = re.fullmatch(r"\s*```[\w-]*\s*\n(.*?)\n?\s*```\s*", text, re.DOTALL)
@@ -42,7 +49,9 @@ def post_json(provider: str, url: str, headers: dict, payload: dict) -> dict:
         r.raise_for_status()
         return r.json()
     except httpx.HTTPStatusError as e:
-        raise LLMError(f"{provider}: HTTP {e.response.status_code}") from None
+        status = e.response.status_code
+        error = LLMBusy if status in BUSY_STATUSES else LLMError
+        raise error(f"{provider}: HTTP {status}") from None
     except (httpx.HTTPError, httpx.InvalidURL) as e:
         raise LLMError(f"{provider}: request failed ({type(e).__name__})") from None
     except ValueError:

@@ -149,6 +149,8 @@ async def github_app_setup(
     installation_id: int | None = Query(None),
     setup_action: str | None = Query(None),
     next_url: str | None = Query(None, alias="next"),
+    # GitHub hands back the install link's `?state=` here: the client puts the wizard path in it
+    state: str | None = Query(None),
     user: User = Depends(current_user),
     db: AsyncSession = Depends(get_session),
     app_client: GitHubAppClient = Depends(get_app_client),
@@ -186,7 +188,10 @@ async def github_app_setup(
         except ApiError:
             await db.rollback()
 
-    redirect_to = "/"
-    if next_url and _NEXT_RE.match(next_url):
-        redirect_to = next_url
+    redirect_to = next((u for u in (next_url, state) if u and _NEXT_RE.match(u)), None)
+    if redirect_to is None:
+        return RedirectResponse("/", status_code=302)
+    if setup_action in ("install", "update"):  # the wizard shows "레포가 연결됐어요" from it
+        sep = "&" if "?" in redirect_to else "?"
+        redirect_to = f"{redirect_to}{sep}setup_action={setup_action}"
     return RedirectResponse(redirect_to, status_code=302)

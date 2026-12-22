@@ -17,6 +17,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.dialects import mysql
 from sqlalchemy.orm import Mapped, mapped_column
@@ -102,6 +103,8 @@ class Rag(Base):
     target: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     # one RAG per repo (F-06): GitHub repo id of the saved target; unique, so the DB settles races
     target_repo_id: Mapped[int | None] = mapped_column(BigInteger)
+    # slugs of shipped documents deleted since the last merge; the change PR removes their folders
+    deleted_slugs: Mapped[list[str] | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(ts(), default=utcnow, index=True)
     updated_at: Mapped[datetime] = mapped_column(ts(), default=utcnow, onupdate=utcnow)
 
@@ -121,9 +124,12 @@ class Document(Base):
     status: Mapped[str] = mapped_column(String(16), default="processing")
     progress: Mapped[int] = mapped_column(Integer, default=0)
     changed: Mapped[bool] = mapped_column(Boolean, default=False)
+    # set when a PR job commits this document; deleting a shipped document removes its folder
+    shipped: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     error: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     storage_path: Mapped[str | None] = mapped_column(String(512))
     content_hash: Mapped[str | None] = mapped_column(String(64))
+    size_bytes: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(ts(), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(ts(), default=utcnow, onupdate=utcnow)
 
@@ -167,6 +173,8 @@ class PullRequest(Base):
     # what this PR carries, so the merge webhook (§5.2) updates exactly these
     doc_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
     bot_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    # data folders this PR deleted, so its merge clears exactly these from rags.deleted_slugs
+    removed_slugs: Mapped[list[str] | None] = mapped_column(JSON)
     mergeable: Mapped[bool | None] = mapped_column(Boolean)
     error: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(ts(), default=utcnow, index=True)
@@ -174,11 +182,12 @@ class PullRequest(Base):
 
 
 class ApiKey(Base):
-    """Per-RAG OBot embed key (§12.0). `key_hash` serves lookups; `key_encrypted` allows re-copy."""
+    """Per-RAG OBot key of one kind, `embed` or `llm` (F-10). `key_hash` serves lookups;
+    `key_encrypted` allows re-copy."""
 
     __tablename__ = "api_keys"
     __table_args__ = (
-        UniqueConstraint("active_rag_id", name="uq_api_keys_active_rag_id"),
+        UniqueConstraint("active_rag_id", "kind", name="uq_api_keys_active_rag_kind"),
         CheckConstraint(
             "(revoked_at IS NULL) = (active_rag_id IS NOT NULL)", name="ck_api_keys_active"
         ),
@@ -187,6 +196,7 @@ class ApiKey(Base):
 
     key_id: Mapped[str] = mapped_column(String(32), primary_key=True)
     rag_id: Mapped[str] = mapped_column(ForeignKey("rags.rag_id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(8), default="embed", server_default="embed")
     env_name: Mapped[str] = mapped_column(String(32), default="OBOT_EMBED_KEY")
     prefix: Mapped[str] = mapped_column(String(32))
     key_hash: Mapped[str] = mapped_column(String(64), unique=True)
@@ -194,7 +204,8 @@ class ApiKey(Base):
     created_at: Mapped[datetime] = mapped_column(ts(), default=utcnow)
     revoked_at: Mapped[datetime | None] = mapped_column(ts())
     # = rag_id while active, NULL once revoked: the unique constraint allows one active key per
-    # RAG (§5.1). Set by app.keys; MySQL forbids a generated column over a CASCADE FK column.
+    # RAG and kind (§5.1). Set by app.keys; MySQL forbids a generated column over a CASCADE FK
+    # column.
     active_rag_id: Mapped[str | None] = mapped_column(String(32))
 
 
@@ -208,6 +219,20 @@ class UsageRecord(Base):
     day: Mapped[date] = mapped_column(Date, primary_key=True)
     requests: Mapped[int] = mapped_column(BigInteger, default=0)
     tokens: Mapped[int] = mapped_column(BigInteger, default=0)
+
+
+class ClaudeUsage(Base):
+    """OBot's own Claude calls per day, model and purpose (F-16): token counts only."""
+
+    __tablename__ = "claude_usage"
+    __table_args__ = TABLE_ARGS
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    model: Mapped[str] = mapped_column(String(64), primary_key=True)
+    purpose: Mapped[str] = mapped_column(String(16), primary_key=True)  # fill | prompt_draft
+    requests: Mapped[int] = mapped_column(BigInteger, default=0)
+    input_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
+    output_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
 
 
 class OAuthState(Base):

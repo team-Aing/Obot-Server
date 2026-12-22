@@ -3,6 +3,7 @@ helper"). Task 2 implements it with the GitHub App (installation tokens, §4.2);
 Until then `get_github` answers 502 GITHUB_ERROR so nothing pretends to work."""
 
 import asyncio
+import re
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -13,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import keys
 from app.auth import current_user
 from app.db import get_session
-from app.errors import ApiError
+from app.errors import ApiError, GitHubUnreachable
 from app.models import GithubInstallation, User
 
 _SKIP_DIRS = {".venv", "venv", "node_modules", "site-packages", "tests", "test", "migrations"}
@@ -90,6 +91,8 @@ class _RealGitHubPort:
             try:
                 token = await self._app.get_installation_token(inst_id)
                 data = await self._app.get_repo(full_name, token)
+            except GitHubUnreachable:
+                raise  # an outage, not "this installation has no access"
             except ApiError:
                 continue
             if data is not None:
@@ -109,6 +112,8 @@ class _RealGitHubPort:
         for inst_id in self._installation_ids:
             try:
                 return await self._app.get_installation_token(inst_id)
+            except GitHubUnreachable:
+                raise
             except ApiError:
                 continue
         raise ApiError(502, "GITHUB_ERROR", "GitHub App 설치를 찾을 수 없어요")
@@ -117,12 +122,19 @@ class _RealGitHubPort:
         found = await self._repo_access(full_name)
         if found is None:
             return None
-        data = found[1]
+        inst_data = found[1]
+        # Use the user's personal token to get *their* actual push permission.
+        # Fall back to App-installation permissions when the user token cannot reach the repo
+        # (expired, revoked, or private repo not visible to the personal token).
+        try:
+            user_data = await self._app.get_repo(full_name, self._token)
+        except (ApiError, GitHubUnreachable):
+            user_data = inst_data
         return RepoInfo(
-            id=data["id"],
-            full_name=data["full_name"],
-            private=data["private"],
-            can_push=data.get("permissions", {}).get("push", False),
+            id=inst_data["id"],
+            full_name=inst_data["full_name"],
+            private=inst_data["private"],
+            can_push=(user_data or inst_data).get("permissions", {}).get("push", False),
         )
 
     async def branch_exists(self, full_name: str, branch: str) -> bool:
@@ -145,7 +157,7 @@ class _RealGitHubPort:
                     content = await self._app.get_file_content(full_name, path, ref, token)
                 except ApiError:  # one flaky file must not fail the whole detection
                     return False
-            return bool(content and "FastAPI()" in content)
+            return bool(content and re.search(r"FastAPI\s*\(", content))
 
         hits = await asyncio.gather(*[has_fastapi(p) for p in paths])
         return next((p for p, hit in zip(paths, hits, strict=True) if hit), None)

@@ -1,37 +1,102 @@
-services:
-  api:
-    image: obot-server:${OBOT_SERVER_TAG:-latest}
-    build: .
-    env_file: .env
-    ports:
-      - "8000:8000"
-    depends_on:
-      db:
-        condition: service_healthy
-    restart: unless-stopped
+# One GPU server runs everything (spec F-17, §16). The model servers (obot-embed on :8081, gemma
+# on :8080) already run natively there and listen on 127.0.0.1 only, so the containers that call
+# them use the host network. Every service binds 127.0.0.1 except the proxy.
+#   Layout on the server:  ~/obot/Obot-Server (this repo, with .env)  ~/obot/Obot-client
+#   Deploy:                bash scripts/deploy.sh
+name: obot
 
+x-api: &api
+  image: obot-server:${OBOT_SERVER_TAG:-latest}
+  build: .
+  env_file: .env
+  network_mode: host
+  # a crash here must never push the kernel into killing a model server. Peak use is about
+  # 2 parallel parses (LARGE_PARSES) x several hundred MB per MAX_UPLOAD_MB=50 file: on a small
+  # server lower MAX_UPLOAD_MB in .env rather than raising this
+  mem_limit: 1536m
+  memswap_limit: 1536m
+  volumes:
+    - storage:/app/storage  # uploaded documents and pipeline caches survive redeploys
+  depends_on:
+    db:
+      condition: service_healthy
+
+services:
   db:
     image: mysql:8.0
-    environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
-      MYSQL_DATABASE: ${MYSQL_DATABASE:-obot}
-      MYSQL_USER: ${MYSQL_USER:-obot}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+    # small footprint: the GPU server's RAM is mostly the model servers'
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci",
+              "--innodb-buffer-pool-size=128M", "--performance-schema=OFF"]
+    mem_limit: 768m
+    memswap_limit: 768m
+    env_file: db.env  # MySQL credentials, read by this container only (not by the API)
+    ports:
+      - "127.0.0.1:${MYSQL_PORT:-3306}:3306"  # the API (host network) reaches it here only
     volumes:
       - db_data:/var/lib/mysql
     healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u root -p$$MYSQL_ROOT_PASSWORD"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]  # alive even if access is denied, so no password in `ps`
       interval: 10s
       timeout: 5s
       retries: 10
     restart: unless-stopped
 
-  # redis:
-  #   image: redis:7-alpine
-  #   volumes:
-  #     - redis_data:/data
-  #   restart: unless-stopped
+  migrate:  # schema first; backward compatible, so a rollback needs no down-migration (§16.2)
+    <<: *api
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+
+  api:
+    <<: *api
+    # one worker (F-17), loopback only; the proxy below is the way in. The port is configurable
+    # because other services may already use 8000 on the shared server.
+    command: ["uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "${OBOT_API_PORT:-8000}",
+              "--workers", "1", "--proxy-headers", "--forwarded-allow-ips", "127.0.0.1"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${OBOT_API_PORT:-8000}/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+  web:
+    image: obot-client:${OBOT_CLIENT_TAG:-latest}
+    build:
+      context: ${OBOT_CLIENT_DIR:-../Obot-client}
+      args:
+        NEXT_PUBLIC_API_BASE_URL: /api/v1  # same origin: the browser calls the proxy below
+    network_mode: host
+    environment:
+      HOSTNAME: 127.0.0.1
+      PORT: ${OBOT_WEB_PORT:-3000}
+      API_INTERNAL_URL: http://127.0.0.1:${OBOT_API_PORT:-8000}  # server-side rendering skips the proxy
+    mem_limit: 768m
+    memswap_limit: 768m
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  proxy:
+    image: nginx:1.27-alpine
+    network_mode: host
+    environment:
+      OBOT_HTTP_PORT: ${OBOT_HTTP_PORT:-80}
+      OBOT_API_PORT: ${OBOT_API_PORT:-8000}
+      OBOT_WEB_PORT: ${OBOT_WEB_PORT:-3000}
+    mem_limit: 128m
+    memswap_limit: 128m
+    volumes:
+      - ./deploy/nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
+    depends_on:
+      - api
+      - web
+    restart: unless-stopped
 
 volumes:
   db_data:
-  # redis_data:
+  storage:

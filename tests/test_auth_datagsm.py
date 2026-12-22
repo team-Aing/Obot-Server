@@ -106,6 +106,13 @@ async def test_datagsm_login_includes_code_challenge(dgsm_client):
     assert "code_challenge_method=S256" in r.headers["location"]
 
 
+async def test_datagsm_login_includes_correct_scopes(dgsm_client):
+    r = await dgsm_client.get("/auth/datagsm/login", follow_redirects=False)
+    loc = r.headers["location"]
+    assert "datagsm%3Aaccount_read" in loc
+    assert "datagsm%3Astudent_read" in loc
+
+
 async def test_datagsm_login_valid_next_accepted(dgsm_client):
     r = await dgsm_client.get("/auth/datagsm/login?next=/dashboard", follow_redirects=False)
     assert r.status_code == 302
@@ -116,7 +123,20 @@ async def test_datagsm_login_invalid_next_is_400(dgsm_client):
     assert r.status_code == 400
 
 
+async def test_datagsm_login_backslash_next_is_400(dgsm_client):
+    r = await dgsm_client.get("/auth/datagsm/login?next=/\\evil.com", follow_redirects=False)
+    assert r.status_code == 400
+
+
 # ── Callback ───────────────────────────────────────────────────────────────────
+
+
+async def test_datagsm_callback_error_param_is_400(dgsm_client):
+    r = await dgsm_client.get(
+        "/auth/datagsm/callback?error=access_denied&state=anything", follow_redirects=False
+    )
+    assert r.status_code == 400
+    assert r.json()["error"]["code"] == "DATAGSM_ERROR"
 
 
 async def test_datagsm_callback_invalid_state_is_400(dgsm_client):
@@ -231,3 +251,27 @@ async def test_datagsm_callback_error_is_502(app, db: AsyncSession):
         await db.commit()
         r = await c.get(f"/auth/datagsm/callback?code=bad&state={raw}", follow_redirects=False)
     assert r.status_code == 502
+
+
+@pytest.mark.parametrize("failure", ["network", "html"])
+async def test_datagsm_callback_unreachable_or_html_is_502(app, db: AsyncSession, failure):
+    class _Broken(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if failure == "network":
+                raise httpx.ConnectError("down", request=request)
+            return httpx.Response(200, content=b"<html>maintenance</html>")
+
+    async def dep():
+        async with httpx.AsyncClient(transport=_Broken()) as client:
+            yield client
+
+    from app.routers.auth import get_datagsm_http
+
+    app.dependency_overrides[get_datagsm_http] = dep
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        raw = await create_state(db, "datagsm")
+        await db.commit()
+        r = await c.get(f"/auth/datagsm/callback?code=x&state={raw}", follow_redirects=False)
+    assert r.status_code == 502 and r.json()["error"]["code"] == "DATAGSM_ERROR"

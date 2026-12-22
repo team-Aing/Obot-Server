@@ -80,10 +80,29 @@ class Hit:
     rrf: float
 
 
-def search(docs: list, question: str, top_k: int) -> list:
-    """docs: [(Doc, Index, BM25)]. One query embedding per (mode, query_task)."""
+def query_group(doc) -> tuple:
+    """Documents in one group share a query embedding."""
+    mode = doc.manifest["embedding_mode"]
+    return (mode, doc.manifest.get("embedding_model"), doc.config.get("query_task", ""))
+
+
+def query_vectors(docs: list, question: str) -> dict:
+    """docs: [Doc]. One query embedding per group, for routing and search alike."""
+    out = {}
+    for doc in docs:
+        group = query_group(doc)
+        if group not in out:
+            out[group] = embed_client.embed(
+                [question], group[0], doc.config, doc.manifest, query=True
+            )[0]
+    return out
+
+
+def search(docs: list, question: str, top_k: int, queries: dict | None = None) -> list:
+    """docs: [(Doc, Index, BM25)]. `queries` from query_vectors(); a missing group is embedded
+    here, only once its index is ready and non-empty."""
     limit = top_k * CANDIDATE_FACTOR
-    queries = {}
+    queries = dict(queries or {})
     fused = {}
     cosine = {}
     for doc, index, bm25 in docs:
@@ -92,12 +111,9 @@ def search(docs: list, question: str, top_k: int) -> list:
             raise IndexLoadError(f"{doc.slug}: index is not ready")
         if matrix.shape[0] == 0:
             continue
-        mode = doc.manifest["embedding_mode"]
-        group = (mode, doc.manifest.get("embedding_model"), doc.config.get("query_task", ""))
+        group = query_group(doc)
         if group not in queries:
-            queries[group] = embed_client.embed(
-                [question], mode, doc.config, doc.manifest, query=True
-            )[0]
+            queries.update(query_vectors([doc], question))
         q = queries[group]
         if matrix.shape[1] != q.shape[0]:
             raise IndexLoadError(

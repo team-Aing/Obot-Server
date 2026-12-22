@@ -12,11 +12,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import keys
 from app.auth import current_user, get_owned_rag, require_csrf
 from app.db import get_session
+from app.documents import storage
+from app.documents.service import lock_for_write
 from app.errors import ApiError, ErrorRes
 from app.github_port import GitHubPort, get_github
-from app.models import Bot, Document, PullRequest, Rag, User, new_id
+from app.models import ApiKey, Bot, Document, PullRequest, Rag, User, new_id
 from app.schemas import UtcDatetime
-from app.slugs import next_free, slugify, truncate
+from app.slugs import rename_clashing, slugify, truncate
 
 router = APIRouter(
     tags=["rags"],
@@ -100,7 +102,8 @@ async def change_embedding(
     db: AsyncSession = Depends(get_session),
 ) -> EmbeddingRes:
     rag = await get_owned_rag(db, rag_id, user)
-    await keys.lock_rag(db, rag)  # serializes mode changes: never 0 or 2 active keys
+    # serializes mode changes (never 0 or 2 active keys); 409 while a PR job reads the RAG
+    await lock_for_write(db, rag)
     if rag.status != "draft":
         raise ApiError(400, "VALIDATION_ERROR", "초안 상태에서만 임베딩 방식을 바꿀 수 있어요")
     await _apply_embedding(db, rag, req)
@@ -175,24 +178,15 @@ async def _apply_slug_renames(
         ).scalars()
     )
     bots = list((await db.execute(select(Bot).where(Bot.rag_id == rag.rag_id))).scalars())
-    for bot in bots:
-        if bot.slug in taken_bots:
-            raise ApiError(
-                409,
-                "SLUG_CONFLICT",
-                f"봇 주소 '{bot.slug}'가 이 레포에 이미 있어요",
-                bot_id=bot.bot_id,
-                suggested_slug=next_free(bot.slug, taken_bots | {b.slug for b in bots}),
-            )
-    own = {d.slug for d in docs}
-    renames: list[SlugRename] = []
-    for doc in docs:  # new slugs avoid every current slug, so UPDATE order can't break the unique
-        if doc.slug in taken_docs:
-            new = next_free(doc.slug, taken_docs | own)
-            renames.append(SlugRename(doc_id=doc.doc_id, from_=doc.slug, to=new))
-            own.add(new)
-            doc.slug = new
-    return renames
+    renames = rename_clashing(
+        docs,
+        bots,
+        repo_docs=taken_docs,
+        repo_bots=taken_bots,
+        own_docs={d.slug for d in docs},
+        own_bots={b.slug for b in bots},
+    )
+    return [SlugRename(doc_id=r["doc_id"], from_=r["from"], to=r["to"]) for r in renames]
 
 
 async def _repo_taken(db: AsyncSession, repo_id: int, rag_id: str) -> bool:
@@ -237,7 +231,8 @@ async def save_target(
     bot_files = await gh.list_dir(repo.full_name, req.base_branch, BOTS_DIR)
     taken_bots = {n.removesuffix(".md") for n in bot_files}
 
-    await keys.lock_rag(db, rag)  # reloads the row: status and slugs are current from here on
+    # reloads the row: status and slugs are current from here on; 409 while a PR job runs
+    await lock_for_write(db, rag)
     if rag.status != "draft":
         raise ApiError(400, "VALIDATION_ERROR", "초안 상태에서만 대상 레포를 바꿀 수 있어요")
     if await _repo_taken(db, repo.id, rag.rag_id):
@@ -284,10 +279,12 @@ async def delete_rag(
     db: AsyncSession = Depends(get_session),
 ) -> Response:
     rag = await get_owned_rag(db, rag_id, user)
+    await lock_for_write(db, rag)  # 409 while a PR job is building from this RAG
     if rag.status != "draft":
         raise ApiError(409, "CONFLICT", "초안 상태의 RAG만 삭제할 수 있어요")
     await db.delete(rag)
     await db.commit()
+    storage.remove_rag(rag_id)
     return Response(status_code=204)
 
 
@@ -504,7 +501,8 @@ class SummaryRes(BaseModel):
     env_text: str
 
 
-_TAIL = "\nANTHROPIC_API_KEY=\nOPENAI_API_KEY=\nOBOT_LLM_KEY="
+def _llm_tail(llm_key: str) -> str:
+    return f"\nANTHROPIC_API_KEY=\nOPENAI_API_KEY=\n{keys.ENV_NAMES['llm']}={llm_key}"
 
 
 @router.get(
@@ -520,13 +518,15 @@ async def get_rag_summary(
 ) -> SummaryRes:
     rag = await get_owned_rag(db, rag_id, user)
     docs = list((await db.execute(select(Document).where(Document.rag_id == rag_id))).scalars())
+    llm = await keys.active_key(db, rag_id, "llm")
+    tail = _llm_tail(keys.decrypt(llm) if llm else "")
     if rag.embedding_mode == "obot":
         active = await keys.active_key(db, rag_id)
         key_val = keys.decrypt(active) if active else ""
-        env_text = f"{keys.ENV_NAME}={key_val}" + _TAIL
+        env_text = f"{keys.ENV_NAME}={key_val}" + tail
     else:
         model = rag.embedding_model or ""
-        env_text = f"EMBED_BASE_URL=\nEMBED_API_KEY=\nEMBED_MODEL={model}" + _TAIL
+        env_text = f"EMBED_BASE_URL=\nEMBED_API_KEY=\nEMBED_MODEL={model}" + tail
     return SummaryRes(
         name=rag.name,
         documents=[SummaryDoc(name=d.name, filename=d.filename, records=d.records) for d in docs],
@@ -577,25 +577,75 @@ class ApiKeyRes(BaseModel):
     created_at: UtcDatetime
 
 
+def _key_kind_allowed(rag: Rag, kind: keys.Kind) -> None:
+    """The embed key exists only in `obot` embedding mode; the LLM key in either mode (F-10)."""
+    if kind == "embed" and rag.embedding_mode != "obot":
+        raise ApiError(404, "NOT_FOUND", "OBot 임베딩 모드에서만 임베딩 키를 쓸 수 있어요")
+
+
+def _key_res(key: ApiKey) -> ApiKeyRes:
+    return ApiKeyRes(env_name=key.env_name, key=keys.decrypt(key), created_at=key.created_at)
+
+
 @router.get(
     "/rags/{rag_id}/api-key",
     response_model=ApiKeyRes,
-    summary="Return the active OBot embed key (obot mode only)",
+    summary="Return the active OBot key of a kind (embed: obot mode only)",
     responses={404: {"model": ErrorRes}},
 )
 async def get_api_key(
+    rag_id: str,
+    kind: keys.Kind = "embed",
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_session),
+) -> ApiKeyRes:
+    rag = await get_owned_rag(db, rag_id, user)
+    _key_kind_allowed(rag, kind)
+    active = await keys.active_key(db, rag_id, kind)
+    if active is None:
+        raise ApiError(404, "NOT_FOUND", "활성화된 API 키가 없어요")
+    return _key_res(active)
+
+
+@router.post(
+    "/rags/{rag_id}/llm-key",
+    response_model=ApiKeyRes,
+    summary="Issue the RAG's OBot LLM key, or return the active one",
+    responses={404: {"model": ErrorRes}},
+)
+async def issue_llm_key(
     rag_id: str,
     user: User = Depends(current_user),
     db: AsyncSession = Depends(get_session),
 ) -> ApiKeyRes:
     rag = await get_owned_rag(db, rag_id, user)
-    if rag.embedding_mode != "obot":
-        raise ApiError(404, "NOT_FOUND", "OBot 임베딩 모드에서만 API 키를 볼 수 있어요")
-    active = await keys.active_key(db, rag_id)
-    if active is None:
-        raise ApiError(404, "NOT_FOUND", "활성화된 API 키가 없어요")
-    return ApiKeyRes(
-        env_name=active.env_name,
-        key=keys.decrypt(active),
-        created_at=active.created_at,
-    )
+    await keys.lock_rag(db, rag)  # two clicks must not race to two active keys
+    key = await keys.active_key(db, rag_id, "llm") or (await keys.issue_key(db, rag_id, "llm"))[0]
+    await db.commit()
+    return _key_res(key)
+
+
+class RotateKeyRes(BaseModel):
+    key: str
+    revoked_key_prefix: str | None
+
+
+@router.post(
+    "/rags/{rag_id}/api-key/rotate",
+    response_model=RotateKeyRes,
+    summary="Revoke the active OBot key of a kind and issue a new one (embed: obot mode only)",
+    responses={404: {"model": ErrorRes}},
+)
+async def rotate_api_key(
+    rag_id: str,
+    kind: keys.Kind = "embed",
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_session),
+) -> RotateKeyRes:
+    rag = await get_owned_rag(db, rag_id, user)
+    await keys.lock_rag(db, rag)  # concurrent rotates must not leave 0 or 2 active keys
+    _key_kind_allowed(rag, kind)
+    revoked = await keys.revoke_keys(db, rag_id, kind)  # old key stops working at commit (F-10)
+    _, raw = await keys.issue_key(db, rag_id, kind)
+    await db.commit()
+    return RotateKeyRes(key=raw, revoked_key_prefix=revoked[0] if revoked else None)

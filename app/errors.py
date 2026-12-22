@@ -30,6 +30,13 @@ class ApiError(Exception):
         self.extra = extra
 
 
+class GitHubUnreachable(ApiError):
+    """GitHub could not be reached at all; callers that skip a failing installation re-raise it."""
+
+    def __init__(self) -> None:
+        super().__init__(502, "GITHUB_ERROR", "GitHub에 연결하지 못했어요")
+
+
 def error_response(status: int, code: str, message: str, **extra: Any) -> JSONResponse:
     return JSONResponse(
         status_code=status, content={"error": {"code": code, "message": message, **extra}}

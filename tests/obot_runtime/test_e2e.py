@@ -3,6 +3,7 @@
 import importlib
 import json
 import logging
+import sys
 import threading
 
 import httpx
@@ -159,12 +160,44 @@ def test_bot_default_top_k_is_max_over_documents(tmp_path, monkeypatch):
     assert len(r.json()["sources"]) == 2
 
 
+def test_aggregate_answer_survives_an_embedding_outage(tmp_path, monkeypatch):
+    _keys(monkeypatch)
+    fake = Fake(route="aggregate", sql_replies=['SELECT MAX("price") AS m FROM "products"'])
+    client, _ = _serve(tmp_path, fake)
+    fake.embed_status = 500  # down after the index loaded
+    r = _ask(client, "/obot/rag/products/chat")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"answer": "ANSWER", "sources": []}
+
+
+def test_clear_search_embeds_the_question_once_and_skips_routing(tmp_path, monkeypatch):
+    _keys(monkeypatch)
+    fake = Fake(route="aggregate")  # routing would wrongly say aggregate if it were asked
+    client, router = _serve(tmp_path, fake)
+    query_router = sys.modules["obot_rag.query_router"]
+    monkeypatch.setattr(query_router, "clearly_search", lambda docs, queries: True)
+    before = fake.embed_calls
+    r = _ask(client, "/obot/rag/products/chat")
+    assert r.status_code == 200, r.text
+    assert fake.embed_calls - before == 1  # one question embedding, shared by routing and search
+    assert r.json()["sources"]  # answered by search, so the routing LLM was not asked
+
+
 def test_sql_writer_llm_error_502(tmp_path, monkeypatch):
     _keys(monkeypatch)
     client, _ = _serve(tmp_path, Fake(route="aggregate", sql_replies=[500]))
     r = _ask(client, "/obot/rag/products/chat")
     assert r.status_code == 502 and r.json() == {"detail": "answer LLM request failed"}
     assert KEY not in r.text
+
+
+@pytest.mark.parametrize("status", [429, 503, 529])
+def test_busy_answer_llm_is_503_with_retry_after(tmp_path, monkeypatch, status):
+    _keys(monkeypatch)
+    client, _ = _serve(tmp_path, Fake(llm_status=status))
+    r = _ask(client, "/obot/rag/products/chat")
+    assert r.status_code == 503 and r.json() == {"detail": "answer LLM is busy"}
+    assert r.headers["Retry-After"] == "5" and KEY not in r.text
 
 
 def test_bot_with_missing_document_fails_at_import(tmp_path):
