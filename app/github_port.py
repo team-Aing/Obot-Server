@@ -155,6 +155,8 @@ class _RealGitHubPort:
             async with sem:
                 try:
                     content = await self._app.get_file_content(full_name, path, ref, token)
+                except GitHubUnreachable:
+                    raise  # an outage must surface as 502, not as "no FastAPI app"
                 except ApiError:  # one flaky file must not fail the whole detection
                     return False
             return bool(content and re.search(r"FastAPI\s*\(", content))

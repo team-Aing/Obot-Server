@@ -350,3 +350,19 @@ async def test_find_fastapi_app_survives_one_failing_file_and_skips_venv():
 
     fake.get_file_content = _flaky  # type: ignore[method-assign]
     assert await _make_port(fake).find_fastapi_app("acme/shop", "main") == "app/main.py"
+
+
+async def test_find_fastapi_app_outage_is_not_reported_as_no_app():
+    import pytest
+
+    from app.errors import GitHubUnreachable
+
+    fake = _FakeApp()
+    fake.trees["acme/shop"] = [{"path": "main.py", "type": "blob"}]
+
+    async def _down(*_a):
+        raise GitHubUnreachable()
+
+    fake.get_file_content = _down  # type: ignore[method-assign]
+    with pytest.raises(GitHubUnreachable):
+        await _make_port(fake).find_fastapi_app("acme/shop", "main")

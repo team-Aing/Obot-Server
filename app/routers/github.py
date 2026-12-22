@@ -12,7 +12,7 @@ from app import keys
 from app.auth import current_user
 from app.config import get_settings
 from app.db import get_session
-from app.errors import ApiError
+from app.errors import ApiError, GitHubUnreachable
 from app.github_client import GitHubAppClient
 from app.github_port import GitHubPort, get_github
 from app.models import GithubInstallation, Rag, User, utcnow
@@ -79,6 +79,8 @@ async def list_repos(
         try:
             repos = await app_client.get_installation_repos(inst.installation_id, user_token)
             all_repos.extend(repos)
+        except GitHubUnreachable:
+            raise
         except ApiError:
             failed += 1
 
