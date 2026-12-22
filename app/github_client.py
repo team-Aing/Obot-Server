@@ -35,6 +35,32 @@ async def _send(method: str, url: str, **kw) -> httpx.Response:
         raise GitHubUnreachable() from None
 
 
+async def refresh_user_token(refresh_token: str) -> dict | None:
+    """GitHub's new token response, or None when the refresh token itself is no longer valid."""
+    cfg = get_settings()
+    r = await _send(
+        "POST",
+        "https://github.com/login/oauth/access_token",
+        headers={"Accept": "application/json"},
+        json={
+            "client_id": cfg.github_client_id,
+            "client_secret": cfg.github_client_secret,
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token,
+        },
+    )
+    try:
+        data = r.json()
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        if data.get("access_token"):
+            return data
+        if data.get("error") == "bad_refresh_token":
+            return None
+    raise ApiError(502, "GITHUB_ERROR", "GitHub 로그인을 갱신하지 못했어요")
+
+
 _MAX_PAGES = 10  # shortcut: 1000 items per list, raise if anyone really needs more
 
 

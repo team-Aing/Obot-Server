@@ -101,7 +101,7 @@ Core principles:
 
 - **Login:** GitHub App **user authorization** (OAuth web flow of the same GitHub App). OBot reads only the user's id, login, name, and avatar at login. The user token cannot touch any repo until the user installs the App on that repo.
   - Why one App instead of a separate OAuth App: listing "installations this user can access" (`GET /user/installations`) works only with a GitHub App user token. With a separate OAuth App, OBot could not tell which installations belong to which user.
-  - Store the user token encrypted (same scheme as embed keys) with its refresh token; use it only to list installations/repos. Use **installation tokens** for every write.
+  - Store the user token encrypted (same scheme as embed keys) with its refresh token, and renew it with that refresh token shortly before it expires (GitHub user tokens last 8 hours, refresh tokens 6 months and one use each); use it only to list installations/repos. Use **installation tokens** for every write.
 - **Repo access:** separate **GitHub App** installation; the user chooses which repos to grant. Permissions are the **minimum needed to open a PR** (confirmed):
   - `contents: write` — required to create the head branch and commit files (a PR cannot exist without a pushed branch). Also used to read the repo for FastAPI detection.
   - `pull_requests: write` — open PRs and receive `pull_request` webhook events (merged/closed sync).

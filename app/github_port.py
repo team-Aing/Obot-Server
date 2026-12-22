@@ -11,7 +11,7 @@ from fastapi import Depends
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import keys
+from app import github_token, keys
 from app.auth import current_user
 from app.db import get_session
 from app.errors import ApiError, GitHubUnreachable
@@ -193,6 +193,7 @@ async def get_github(
     user: User = Depends(current_user),
     db: AsyncSession = Depends(get_session),
 ) -> GitHubPort:
+    await github_token.ensure_fresh(db, user)
     result = await db.execute(
         select(GithubInstallation).where(GithubInstallation.user_id == user.user_id)
     )

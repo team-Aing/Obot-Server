@@ -8,7 +8,7 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import keys
+from app import github_token, keys
 from app.auth import current_user
 from app.config import get_settings
 from app.db import get_session
@@ -165,8 +165,9 @@ async def github_app_setup(
     app_client: GitHubAppClient = Depends(get_app_client),
 ):
     if user.github_access_token_enc:
-        user_token = keys.decrypt_value(user.github_access_token_enc)
         try:
+            await github_token.ensure_fresh(db, user)
+            user_token = keys.decrypt_value(user.github_access_token_enc)
             installations_data = await app_client.get_user_installations(user_token)
             incoming_ids: set[int] = set()
             for inst in installations_data:
