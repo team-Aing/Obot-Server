@@ -205,7 +205,7 @@ async def test_create_bot_limit_exceeded_returns_409(app, db, client):
             "rag_id": rag.rag_id,
             "doc_ids": [],
             "system_prompt": "x",
-        },  # noqa: E501
+        },
     )
     assert r.status_code == 409
     assert r.json()["error"]["code"] == "BOT_LIMIT"
@@ -228,7 +228,7 @@ async def test_create_bot_limit_does_not_apply_to_admin(app, db, client):
             "rag_id": rag.rag_id,
             "doc_ids": [doc.doc_id],
             "system_prompt": "x",
-        },  # noqa: E501
+        },
     )
     assert r.status_code == 201
 

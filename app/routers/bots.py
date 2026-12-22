@@ -134,6 +134,7 @@ async def create_bot(
     db: AsyncSession = Depends(get_session),
 ) -> BotCreateRes:
     if user.role != "admin":
+        await db.execute(select(User).where(User.user_id == user.user_id).with_for_update())
         bot_count = await db.scalar(
             select(func.count()).select_from(Bot).where(Bot.user_id == user.user_id)
         )
