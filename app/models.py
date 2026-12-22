@@ -70,6 +70,21 @@ class User(Base):
     github_token_expires_at: Mapped[datetime | None] = mapped_column(ts())
 
 
+class UserSettings(Base):
+    """Defaults of the settings screen (F-18). No row until the user changes one."""
+
+    __tablename__ = "user_settings"
+    __table_args__ = TABLE_ARGS
+
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.user_id", ondelete="CASCADE"), primary_key=True
+    )
+    default_embedding: Mapped[str] = mapped_column(String(16))
+    default_llm: Mapped[str] = mapped_column(String(16))
+    pr_branch: Mapped[str] = mapped_column(String(255))
+    theme: Mapped[str] = mapped_column(String(16))
+
+
 class UserSession(Base):
     """Server-side session (§4.2). Only the SHA-256 of the cookie value is stored."""
 

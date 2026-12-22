@@ -1,11 +1,11 @@
-"""GitHub repo/branch listing and app setup (spec F-06, §7.3 endpoints 11, 12, 41)."""
+"""GitHub repo/branch listing and app setup (spec F-06, §7.3 endpoints 11, 12, 34, 41)."""
 
 import asyncio
 import re
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import RedirectResponse
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import github_token, keys
@@ -151,6 +151,47 @@ async def list_repo_branches(
         raise ApiError(403, "FORBIDDEN", "저장소에 접근할 수 없어요")
     branches = await gh.list_branches(full_name)
     return {"branches": branches}
+
+
+@router.get("/github/installations")
+async def list_installations(
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_session),
+    app_client: GitHubAppClient = Depends(get_app_client),
+):
+    """The user's GitHub App installations with their repo counts (F-18, §7.3 #34)."""
+    installations = (
+        await db.scalars(
+            select(GithubInstallation)
+            .where(GithubInstallation.user_id == user.user_id)
+            .order_by(GithubInstallation.account)
+        )
+    ).all()
+    counts = {i.installation_id: i.repo_count for i in installations}  # last known, if GitHub fails
+    if installations and user.github_access_token_enc:
+        await github_token.ensure_fresh(db, user)
+        token = keys.decrypt_value(user.github_access_token_enc)
+        for inst_id in counts:
+            try:
+                counts[inst_id] = len(await app_client.get_installation_repos(inst_id, token))
+            except ApiError as e:
+                if e.code == "GITHUB_TOKEN_INVALID" or isinstance(e, GitHubUnreachable):
+                    break  # the rest would fail the same way
+                continue
+            # not through the ORM row: a webhook may have deleted it meanwhile
+            await db.execute(
+                update(GithubInstallation)
+                .where(GithubInstallation.installation_id == inst_id)
+                .values(repo_count=counts[inst_id])
+                .execution_options(synchronize_session=False)
+            )
+            await db.commit()
+    return {
+        "installations": [
+            {"account": i.account, "repo_count": counts[i.installation_id]} for i in installations
+        ],
+        "install_url": f"https://github.com/apps/{get_settings().github_app_name}/installations/new",
+    }
 
 
 @router.get("/github/app/setup")
