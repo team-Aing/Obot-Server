@@ -79,3 +79,25 @@ async def test_installations_count_repos_and_keep_the_last_count_when_github_fai
 async def test_no_installations_is_an_empty_list(user_client):
     r = await user_client.client.get("/github/installations")
     assert r.json()["installations"] == []
+
+
+async def test_one_failing_installation_does_not_hide_the_counts_of_the_others(app, db, client):
+    user = await make_user(db)
+    user.github_access_token_enc = keys.encrypt_value("ghu_x")
+    for inst_id, account in ((1, "a-suspended"), (2, "b-removed-meanwhile"), (3, "c-ok")):
+        db.add(GithubInstallation(installation_id=inst_id, user_id=user.user_id, account=account))
+    await sign_in(db, client, user)
+
+    class _App:
+        async def get_installation_repos(self, installation_id, _token):
+            if installation_id == 1:
+                raise ApiError(502, "GITHUB_ERROR", "x")
+            if installation_id == 2:  # the webhook deletes the row while GitHub answers
+                await db.delete(await db.get(GithubInstallation, 2))
+                await db.commit()
+            return [{"id": 1}]
+
+    app.dependency_overrides[get_app_client] = lambda: _App()
+    r = await client.get("/github/installations")
+    assert r.status_code == 200
+    assert [i["repo_count"] for i in r.json()["installations"]] == [0, 1, 1]

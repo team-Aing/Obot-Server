@@ -665,7 +665,7 @@ Both login endpoints accept an optional `next` query param (a relative path only
 ```json
 {"default_embedding":"obot","default_llm":"claude","pr_branch":"obot/setup","theme":"system"}
 ```
-The values above are the defaults, returned until the user changes one. `default_embedding`: `obot` | `voyage` | `openai`; `default_llm`: `claude` | `openai` | `obot`; `pr_branch` matches `obot/{slug}`; `theme`: `system` | `light` | `dark`. Unknown fields or values → 400. PATCH returns the full settings. `pr_branch` is only stored; the wizard keeps its own default (§12.0.1).
+The values above are the defaults, returned until the user changes one. `default_embedding`: `obot` | `voyage` | `openai`; `default_llm`: `claude` | `openai` | `obot`; `pr_branch` matches `obot/{slug}`; `theme`: `system` | `light` | `dark`. Unknown fields or values → 400. PATCH returns the full settings. The defaults are only stored for now: the wizard does not read them yet (`pr_branch`: §12.0.1).
 **`DELETE /users/me`** — body `{"confirm":"삭제"}` → `204`.
 
 ---
