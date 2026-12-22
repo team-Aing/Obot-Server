@@ -43,6 +43,8 @@ async def _paged(url: str, headers: dict, key: str | None, err: str) -> list:
     items: list = []
     for page in range(1, _MAX_PAGES + 1):
         r = await _send("GET", url, headers=headers, params={"per_page": 100, "page": page})
+        if r.status_code == 401:  # expired/revoked user token: the caller asks the user to log in
+            raise ApiError(401, "GITHUB_TOKEN_INVALID", err)
         if r.status_code != 200:
             raise ApiError(502, "GITHUB_ERROR", err)
         chunk = r.json()[key] if key else r.json()

@@ -454,3 +454,20 @@ async def test_app_setup_no_token_still_redirects(setup_app, db, client):
 async def test_app_setup_requires_auth(client):
     r = await client.get("/github/app/setup", follow_redirects=False)
     assert r.status_code == 401
+
+
+async def test_expired_user_token_asks_for_login_instead_of_502(app, db, client):
+    from app.errors import ApiError
+
+    class _Expired(_FakeApp):
+        async def get_installation_repos(self, *_a):
+            raise ApiError(401, "GITHUB_TOKEN_INVALID", "x")
+
+    user = await _make_gh_user(db)
+    _override_deps(app, _Expired(), _FakePort())
+    si = await sign_in(db, client, user)
+
+    r = await si.client.get("/github/repos")
+    assert r.status_code == 200
+    assert r.json()["github_connected"] is False
+    assert r.json()["connect_url"] == "/auth/github/login"
