@@ -189,6 +189,50 @@ async def test_create_bot_requires_auth(client):
     assert r.status_code == 401
 
 
+async def test_create_bot_limit_exceeded_returns_409(app, db, client):
+    user = await make_user(db)
+    rag = await _make_rag(db, user.user_id)
+    for i in range(3):
+        await _make_bot(db, rag.rag_id, user.user_id, slug=f"bot-{i}")
+    await db.commit()
+    si = await sign_in(db, client, user)
+
+    r = await si.client.post(
+        "/bots",
+        json={
+            "name": "봇4",
+            "slug": "bot-4",
+            "rag_id": rag.rag_id,
+            "doc_ids": [],
+            "system_prompt": "x",
+        },  # noqa: E501
+    )
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "BOT_LIMIT"
+
+
+async def test_create_bot_limit_does_not_apply_to_admin(app, db, client):
+    user = await make_user(db, role="admin")
+    rag = await _make_rag(db, user.user_id)
+    doc = await _make_doc(db, rag.rag_id)
+    for i in range(3):
+        await _make_bot(db, rag.rag_id, user.user_id, slug=f"bot-{i}")
+    await db.commit()
+    si = await sign_in(db, client, user)
+
+    r = await si.client.post(
+        "/bots",
+        json={
+            "name": "봇4",
+            "slug": "bot-4",
+            "rag_id": rag.rag_id,
+            "doc_ids": [doc.doc_id],
+            "system_prompt": "x",
+        },  # noqa: E501
+    )
+    assert r.status_code == 201
+
+
 # ── GET /bots ─────────────────────────────────────────────────────────────────
 
 
