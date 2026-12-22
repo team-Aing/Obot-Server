@@ -26,6 +26,23 @@ def _encode(segment: str) -> str:
     return quote(segment, safe="")
 
 
+_MAX_PAGES = 10  # shortcut: 1000 items per list, raise if anyone really needs more
+
+
+async def _paged(client: httpx.AsyncClient, url: str, headers: dict, key: str | None, err: str):
+    """GET every page (100 each) of a GitHub list; `key` names the wrapper field, if any."""
+    items: list = []
+    for page in range(1, _MAX_PAGES + 1):
+        r = await client.get(url, headers=headers, params={"per_page": 100, "page": page})
+        if r.status_code != 200:
+            raise ApiError(502, "GITHUB_ERROR", err)
+        chunk = r.json()[key] if key else r.json()
+        items.extend(chunk)
+        if len(chunk) < 100:
+            break
+    return items
+
+
 class GitHubAppClient:
     """Stateless helper: one instance per request is fine (no connection pool state)."""
 
@@ -62,14 +79,13 @@ class GitHubAppClient:
 
     async def get_installation_repos(self, installation_id: int, user_token: str) -> list[dict]:
         async with httpx.AsyncClient() as client:
-            r = await client.get(
+            return await _paged(
+                client,
                 f"{_GH_API}/user/installations/{installation_id}/repositories",
-                headers=_auth(user_token),
-                params={"per_page": 100},
+                _auth(user_token),
+                "repositories",
+                "GitHub 저장소 목록을 가져오지 못했어요",
             )
-        if r.status_code != 200:
-            raise ApiError(502, "GITHUB_ERROR", "GitHub 저장소 목록을 가져오지 못했어요")
-        return r.json().get("repositories", [])
 
     async def get_repo(self, full_name: str, token: str) -> dict | None:
         owner, repo = full_name.split("/", 1)
@@ -131,14 +147,14 @@ class GitHubAppClient:
     async def list_branches(self, full_name: str, token: str) -> list[str]:
         owner, repo = full_name.split("/", 1)
         async with httpx.AsyncClient() as client:
-            r = await client.get(
+            items = await _paged(
+                client,
                 f"{_GH_API}/repos/{_encode(owner)}/{_encode(repo)}/branches",
-                headers=_auth(token),
-                params={"per_page": 100},
+                _auth(token),
+                None,
+                "GitHub 브랜치 목록을 가져오지 못했어요",
             )
-        if r.status_code != 200:
-            raise ApiError(502, "GITHUB_ERROR", "GitHub 브랜치 목록을 가져오지 못했어요")
-        return [b["name"] for b in r.json()]
+        return [b["name"] for b in items]
 
     async def get_contents(self, full_name: str, path: str, ref: str, token: str) -> list[dict]:
         owner, repo = full_name.split("/", 1)
