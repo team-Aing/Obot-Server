@@ -45,6 +45,7 @@ def downgrade() -> None:
     else:
         with op.batch_alter_table("users") as batch_op:
             batch_op.add_column(sa.Column("datagsm_id", sa.String(length=64), nullable=True))
+            batch_op.create_unique_constraint("uq_users_datagsm_id", ["datagsm_id"])
             batch_op.create_check_constraint(
                 "ck_users_identity",
                 "github_id IS NOT NULL OR datagsm_id IS NOT NULL",

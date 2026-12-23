@@ -1,7 +1,7 @@
 # OBot Server
 
 OBot turns a user's JSON / JSONL / CSV documents into a RAG chatbot and delivers it to their FastAPI repo as a GitHub Pull Request.
-This repo is the backend: web API, GitHub App login and repo access, DataGSM login, document processing, template-based generation pipeline, PR creation, and the OBot embedding / LLM APIs.
+This repo is the backend: web API, GitHub App login and repo access, document processing, template-based generation pipeline, PR creation, and the OBot embedding / LLM APIs.
 The web UI lives in `team-Aing/Obot-client`; the chatbot itself runs in the user's service from the generated `obot_rag/` code.
 
 - Stack: Python 3.12, uv, FastAPI + Pydantic v2, MySQL 8 (SQLAlchemy 2 async + `asyncmy` + Alembic), Jinja2, pytest, ruff (§3).
@@ -17,7 +17,7 @@ Do not read the whole spec. List the headings (`grep -n "^##" docs/spec.md`) and
 |---|---|
 | Product, principles, components, glossary | §1, §2 |
 | Stack, MySQL rules | §3 |
-| Roles, GitHub App / DataGSM login, sessions, CSRF, ownership | §4 |
+| Roles, GitHub App login, sessions, CSRF, ownership | §4 |
 | Entities, state machines, slug rules | §5 |
 | Features + acceptance criteria | §6 |
 | API conventions, endpoint index, request/response | §7 |

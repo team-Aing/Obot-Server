@@ -86,7 +86,7 @@ flowchart LR
 
 | 구성 요소 | 역할 |
 |---|---|
-| **OBot Web** | GitHub · DataGSM 로그인, 문서 업로드, 임베딩 · 레포 선택, 봇 관리 |
+| **OBot Web** | GitHub 로그인, 문서 업로드, 임베딩 · 레포 선택, 봇 관리 |
 | **OBot Server** | RAG 세팅 생성, PR 생성, 임베딩 API 제공 |
 | **사용자 서비스** | PR로 추가된 챗봇 API 실행, 설정된 LLM 키로 답변 생성 |
 
@@ -99,7 +99,7 @@ flowchart LR
 
 ### 1. RAG 만들고 PR 받기
 
-[OBot](https://{OBOT_HOST})에 GitHub 또는 DataGSM으로 로그인한 뒤 **RAG 만들기**를 진행합니다.
+[OBot](https://{OBOT_HOST})에 GitHub으로 로그인한 뒤 **RAG 만들기**를 진행합니다.
 
 | Step | 내용 |
 |:---:|---|
