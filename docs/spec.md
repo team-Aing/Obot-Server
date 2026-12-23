@@ -317,7 +317,7 @@ See §9 for the exact file set and rules.
 - Single server (SV), Docker. Web API + embedding server on the same host.
 - All production secrets via server `.env` only. Never committed.
 - API container (decided 2026-12-13): runs as a non-root user with **one** uvicorn worker (job limits, background tasks and the startup sweep are per process); uploads and caches live on the `storage` volume; the port is published on `127.0.0.1` only, behind the host's reverse proxy, whose `X-Forwarded-*` headers are trusted (`--proxy-headers`). When the proxy serves the API under a prefix (the web client uses `/api/v1`), set `UVICORN_ROOT_PATH` so OAuth redirect URIs carry it. The proxy must then **strip** that prefix before forwarding, pass the original `Host` header (nginx: `proxy_set_header Host $host`), and set `X-Forwarded-Proto`; otherwise every route 404s or redirect URIs point at the internal address. The code and the image stay root-owned; only `/app/storage` is writable by the app user.
-- Layout (decided 2026-12-21): one `docker-compose.yml` runs `db` (MySQL 8, `127.0.0.1:3306`), `migrate` (`alembic upgrade head`, runs first), `api` (`127.0.0.1:${OBOT_API_PORT}`, default 8000), `web` (the Next.js client from `team-Aing/Obot-client`, built from `OBOT_CLIENT_DIR`, default `../Obot-client`, on `127.0.0.1:${OBOT_WEB_PORT}`, default 3000), and `proxy` (nginx on `OBOT_HTTP_PORT`, `deploy/nginx.conf.template`: `/api/v1/` → API with the prefix stripped, `/` → web). The model servers (obot-embed `:8081`, gemma `:8080`) already run natively on the host and bind `127.0.0.1`, so `api`, `web` and `proxy` use the host network. TLS is terminated in front of the proxy, and login needs HTTPS because the session cookie is `Secure`. The proxy therefore always sends `X-Forwarded-Proto: https` and sets `X-Forwarded-For` to the peer address, or, when the peer is the HTTPS relay (`OBOT_RELAY_IP`), to the visitor address the relay reports. It replaces any such headers from the client, because uvicorn trusts only the proxy (`--forwarded-allow-ips 127.0.0.1`). MySQL credentials for the `db` container live in `db.env`, which only `db` reads, so the API never holds the root password. The web client is built with `NEXT_PUBLIC_API_BASE_URL=/api/v1` and renders on the server through `API_INTERNAL_URL=http://127.0.0.1:${OBOT_API_PORT}`. The loopback ports are configurable (`OBOT_API_PORT`, `OBOT_WEB_PORT`) because the server is shared. Every container has a memory limit with no extra swap (`memswap_limit`), and on a small server `MAX_UPLOAD_MB` is lowered rather than the API limit raised, so OBot can never push the kernel into killing a model server. Deploy by hand with `bash scripts/deploy.sh`, which pulls both repos, builds, starts everything, and waits for `/api/v1/health`. The CD workflow (§16.2) comes later.
+- Layout (decided 2026-12-21): one `docker-compose.yml` runs `db` (MySQL 8, `127.0.0.1:3306`), `migrate` (`alembic upgrade head`, runs first), `api` (`127.0.0.1:${OBOT_API_PORT}`, default 8000), `web` (the Next.js client from `team-Aing/Obot-client`, built from `OBOT_CLIENT_DIR`, default `../Obot-client`, on `127.0.0.1:${OBOT_WEB_PORT}`, default 3000), and `proxy` (nginx on `OBOT_HTTP_PORT`, `deploy/nginx.conf.template`: `/api/v1/` → API with the prefix stripped, `/` → web). The model servers (obot-embed `:8081`, gemma `:8080`) already run natively on the host and bind `127.0.0.1`, so `api`, `web` and `proxy` use the host network. TLS is terminated in front of the proxy, and login needs HTTPS because the session cookie is `Secure`. The proxy therefore always sends `X-Forwarded-Proto: https` and sets `X-Forwarded-For` to the peer address, or, when the peer is the HTTPS relay (`OBOT_RELAY_IP`), to the visitor address the relay reports. It replaces any such headers from the client, because uvicorn trusts only the proxy (`--forwarded-allow-ips 127.0.0.1`). MySQL credentials for the `db` container live in `db.env`, which only `db` reads, so the API never holds the root password. The web client is built with `NEXT_PUBLIC_API_BASE_URL=/api/v1` and renders on the server through `API_INTERNAL_URL=http://127.0.0.1:${OBOT_API_PORT}`. The loopback ports are configurable (`OBOT_API_PORT`, `OBOT_WEB_PORT`) because the server is shared. Every container has a memory limit with no extra swap (`memswap_limit`), and on a small server `MAX_UPLOAD_MB` is lowered rather than the API limit raised, so OBot can never push the kernel into killing a model server. Deploy by hand with `bash scripts/deploy.sh`, which pulls both repos, builds, starts everything, and waits for `/api/v1/health`. Merges to `main` deploy on their own (§16.2).
 - PR pipeline env: `ANTHROPIC_API_KEY` (OBot's own, slot fill), `OBOT_FILL_MODEL` (default `claude-sonnet-5-5`), `OBOT_EMBED_SERVER_URL` + optional `OBOT_EMBED_SERVER_KEY` (internal embedding server, OpenAI-compatible; not a user `obk_` key, no usage records), `OBOT_PUBLIC_URL` (written into generated `config.json` as `obot_base_url`).
 
 ### F-18 Settings ✅
@@ -964,7 +964,7 @@ Two backend developers work in parallel. Endpoint ownership follows the Notion A
 | Keys (read) | Key copy, usage (#22, #24) |
 | Bots (CRUD) | Save, list, detail, delete (#26–28, #30) |
 | Later | Dashboard, settings, account deletion (#5, #34–37) |
-| Deploy | Dockerfile, compose (API + MySQL + Redis + model servers), server `.env` (F-17) |
+| Deploy | Dockerfile, compose (API + web + MySQL + proxy), auto deploy, server `.env` (F-17) |
 
 ### Handoffs between tasks
 
@@ -1098,12 +1098,12 @@ Never merge with failing checks, an unresolved high-severity issue, or a conflic
 
 ## 16. CI/CD
 
-**CI gates every PR; CD ships `main` to the single production server (F-17).** CI is implemented (`.github/workflows/ci.yml`). CD is designed and decided (§16.2); implement it with F-17 once the Dockerfiles exist. It can only run once the server in §16.4 exists.
+**CI gates every PR; CD ships `main` to the single production server (F-17).** CI is implemented (`.github/workflows/ci.yml`). CD is a systemd timer on the server (§16.2); it runs once the units are installed there.
 
 ```
 feature branch ──push──▶ PR ──▶ CI (lint · test · guard) ──▶ code review ──▶ merge to main
                                                                                  │
-main ──▶ CI ──▶ build images ──▶ GHCR (sha tag) ──▶ deploy to SV (production) ──▶ health check
+main ──▶ CI passes ──▶ SV timer sees the commit ──▶ build on SV ──▶ migrate + restart ──▶ health check
 ```
 
 ### 16.1 CI (implemented)
@@ -1121,37 +1121,22 @@ Runs on every PR to `main` and every push to `main`. Newer pushes to the same re
 - `pytest` runs on in-memory SQLite (`aiosqlite`, test-only). The same job starts a MySQL 8 service container and runs `alembic upgrade head` → `downgrade base` → `upgrade head` on the empty database, so every migration is proven on MySQL before merge. A test also checks that the migration chain matches the models, and `tests/test_mysql_concurrency.py` runs races against that MySQL (`OBOT_TEST_MYSQL_URL`).
 - Repo setting (admin): protect `main` — require a PR and the `ruff`, `pytest`, `guard` checks; block direct pushes and force pushes.
 
-### 16.2 CD (design, decided 2026-12-10)
+### 16.2 CD (decided 2026-12-23; replaces the GHCR + self-hosted runner design of 2026-12-10)
 
-Decisions: deploy automatically on every merge to `main` (no manual approval); everything (API, worker, MySQL, Redis, embedding server, vLLM) runs on **one GPU server** with one compose file, no staging for now; deploys run on a **self-hosted GitHub Actions runner on that server**; the health endpoint is `GET /health` (§7.3).
+Every merge to `main` deploys automatically (no manual approval, no staging). **The server polls; GitHub never connects to it and no Actions runner is installed on it.** Both repos are public, and a self-hosted runner could be made to run a pull request's code on the production server.
 
-Trigger: push to `main` (a merged PR). The CD workflow waits for the CI workflow on the same commit to succeed (`workflow_run`, conclusion `success`). Manual re-run via `workflow_dispatch` with image tags for rollback.
-The CD workflow uses its own concurrency group with `cancel-in-progress: false`: deploys queue, and a running deploy (possibly mid-migration) is never cancelled.
+- `deploy/obot-server-deploy.timer` runs `scripts/auto-deploy.sh` every 2 minutes. It does nothing unless `origin/main` has a new commit whose CI run (push event) concluded `success`.
+- It fast-forwards the server checkout to that commit, builds the `api` image on the server, runs `docker compose up -d` (`migrate` first), recreates the proxy when `deploy/nginx.conf.template` changed, and polls `/api/v1/health`.
+- A failed build leaves the running version. An unhealthy deploy goes back to the previous image (`obot-server:rollback-auto`), checkout, compose file and proxy config, without a down-migration, so migrations must be backward compatible with the previous release. A failed commit is not retried until the next commit or `auto-deploy.sh --force`.
+- It waits while the server has less than `MIN_FREE_MB` (default 700) of free memory, so a build does not get a model server killed.
+- The web client deploys separately, from Obot-client's own timer. The two auto deploys and the manual `scripts/deploy.sh` share one lock file (`~/obot/.auto-deploy-web.lock`), so they never overlap.
+- A bad merge that passes the health check is fixed by a revert PR, never by pushing to `main`.
+- An API restart cuts off running jobs (the startup sweep marks them), so each deploy that changes the image does too.
+- The model servers run natively and are not deployed by CD.
 
-1. **Build** (GitHub-hosted runner) — Docker images with Buildx and the GitHub Actions cache:
-   - `obot-server` (API + background worker; same image, different command) — every deploy.
-   - `obot-embed` (Qwen3-Embedding-4B) and `obot-llm` (vLLM + gemma-4-26b-a4b-it) — only when their Dockerfile or serving config changes (path filter). Model weights are downloaded on the server into a volume, never baked into the image or pulled in CI. Pin the model revision and the inference dependencies (torch, transformers, vLLM): F-15 requires the vectors behind `obot-embed` never to change, so a rebuild that changes vectors needs a new model id.
-2. **Push** to GHCR: every image as `ghcr.io/team-aing/<image>:<git-sha>` plus `:main`, where `<git-sha>` is the commit that built it. Model-server images keep their last tag until they are rebuilt. Images never contain `.env` or secrets.
-3. **Deploy** (self-hosted runner, labels `self-hosted, obot-prod`; job bound to the GitHub Environment `production` for history, no required reviewers):
-   - Write the image tags (`OBOT_SERVER_TAG`, `OBOT_EMBED_TAG`, `OBOT_LLM_TAG`) into `deploy.env` in the deploy directory, a file that holds no secrets; compose reads it with `--env-file`. Never rewrite the secrets `.env`. Then `docker compose pull`.
-   - `docker compose run --rm api alembic upgrade head` (migrations must be backward compatible with the previous release so a rollback does not need a down-migration).
-   - `docker compose up -d`, then poll `GET /health` until `200` (timeout fails the job and leaves the previous containers' logs in the job output).
-4. **Rollback** — `workflow_dispatch` with the previous tags (`deploy.env` keeps the last known-good values as a comment). Because deploys are automatic, a bad merge is fixed by rollback or a revert PR, never by pushing to `main`.
-
-Self-hosted runner safety (the repo is public):
-- Only the CD workflow uses the `obot-prod` runner, and only on `push` to `main` / `workflow_dispatch`. CI and anything triggered by `pull_request` run on GitHub-hosted runners only, so code from a PR (or a fork) never executes on the production server.
-- Repo setting: require approval for workflow runs from fork PRs (Settings → Actions → General).
-- The runner runs as a dedicated non-root user in the `docker` group, with read access to the deploy directory and the secrets `.env`, nothing else.
-
-Secrets:
-- Production secrets live only in the server `.env` (F-17). GitHub holds no server credentials (the runner connects outbound); GHCR uses the built-in `GITHUB_TOKEN`.
-- Workflows use least-privilege `permissions` (`contents: read`; `packages: write` only in the build job).
+Secrets: production secrets live only in the server `.env` and `db.env` (F-17). GitHub holds no server credentials, and the CI lookup uses the public API without a token.
 
 ### 16.3 Ownership
 
 - CI workflow and `verify.sh`: shared; change through a `chore/` PR.
-- Dockerfiles, compose, CD workflow, runner setup on the server: Task 2 (§14 Deploy). Model-server images: Task 1 builds them, Task 2 wires them into compose and CD. `GET /health`: Task 2 (foundation).
-
-### 16.4 Still open
-
-1. The production server itself: hostname, GPU model / VRAM (both Qwen3-Embedding-4B and gemma-4-26b-a4b-it must fit), and who installs the runner. Needed before the CD workflow can run; the workflow can be written and merged before that.
+- Dockerfiles, compose, auto deploy script and its timer: Task 2 (§14 Deploy). `GET /health`: Task 2 (foundation).

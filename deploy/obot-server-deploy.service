@@ -1,0 +1,10 @@
+[Unit]
+Description=OBot API auto deploy (Obot-Server main)
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+ExecStart=/bin/bash /home/ubuntu/obot/Obot-Server/scripts/auto-deploy.sh
+TimeoutStartSec=30min
