@@ -133,6 +133,8 @@ async def create_bot(
     user: User = Depends(current_user),
     db: AsyncSession = Depends(get_session),
 ) -> BotCreateRes:
+    rag = await get_owned_rag(db, req.rag_id, user)
+    await keys.lock_rag(db, rag)  # before the user row, like uploads and the failure log
     if user.role != "admin":
         await db.execute(select(User).where(User.user_id == user.user_id).with_for_update())
         bot_count = await db.scalar(
@@ -141,8 +143,6 @@ async def create_bot(
         if bot_count >= 3:
             raise ApiError(409, "BOT_LIMIT", "봇은 최대 3개까지 만들 수 있어요")
 
-    rag = await get_owned_rag(db, req.rag_id, user)
-    await keys.lock_rag(db, rag)
     await _rag_docs(db, rag, req.doc_ids)
 
     bot = Bot(
