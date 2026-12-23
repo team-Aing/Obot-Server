@@ -30,6 +30,11 @@ _DATA_NOTE = (
 )
 
 
+def _esc(s: str) -> str:
+    """Prevent user data from closing the <document> XML delimiter."""
+    return s.replace("<", "\\u003c")
+
+
 def answer(llm, system: str, question: str, hits: list, docs: dict, history: list) -> str:
     blocks = []
     for h in hits:
@@ -38,7 +43,7 @@ def answer(llm, system: str, question: str, hits: list, docs: dict, history: lis
         record = doc.by_id.get(h.record_id, {})
         extra = _extra_fields(doc.config.get("display_fields") or [], record, text)
         blocks.append("\n".join([f"[document: {h.doc_slug} | id: {h.record_id}]", text, *extra]))
-    context = "\n\n".join(blocks) or "(no records found)"
+    context = _esc("\n\n".join(blocks) or "(no records found)")
     prompt = f"{_DATA_NOTE}\n\n<document>\n{context}\n</document>\n\nQuestion: {question}"
     return _ask(llm, system, history, prompt)
 
@@ -50,8 +55,9 @@ def _rows_json(rows: list) -> str:
 
 
 def sql_answer(llm, system: str, question: str, sql: str, rows: list, history: list) -> str:
-    data = _rows_json(rows) if rows else "(no rows)"
+    data = _esc(_rows_json(rows) if rows else "(no rows)")
     prompt = (
-        f"{_DATA_NOTE}\n\n<document>\nSQL: {sql}\nRows: {data}\n</document>\n\nQuestion: {question}"  # noqa: E501
+        f"{_DATA_NOTE}\n\n<document>\nSQL: {_esc(sql)}\nRows: {data}\n</document>"  # noqa: E501
+        f"\n\nQuestion: {question}"
     )
     return _ask(llm, system, history, prompt)
