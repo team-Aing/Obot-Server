@@ -18,7 +18,7 @@ from app.errors import ErrorRes, error_response, install_error_handlers
 from app.http import shared_http
 from app.models import OAuthState, UserSession, utcnow
 from app.pipeline import job as pr_job
-from app.routers import admin, rags
+from app.routers import admin, admin_contents, admin_failures, admin_keys, admin_users, rags
 from app.routers.auth import router as auth_router
 from app.routers.bots import router as bots_router
 from app.routers.documents import router as documents_router
@@ -102,6 +102,10 @@ def create_app() -> FastAPI:
     app.include_router(users_router)
     app.include_router(github_router)
     app.include_router(admin.router)
+    app.include_router(admin_users.router)
+    app.include_router(admin_contents.router)
+    app.include_router(admin_keys.router)
+    app.include_router(admin_failures.router)
     app.include_router(rags.router)
     app.include_router(documents_router)
     app.include_router(embed_router)
