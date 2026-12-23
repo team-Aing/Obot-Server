@@ -1203,7 +1203,7 @@ Every merge to `main` deploys automatically (no manual approval, no staging). **
 - A failed build leaves the running version. An unhealthy deploy goes back to the previous image (`obot-server:rollback-auto`), checkout, compose file and proxy config, without a down-migration, so migrations must be backward compatible with the previous release. A failed commit is not retried until the next commit or `auto-deploy.sh --force`.
 - It waits while the server has less than `MIN_FREE_MB` (default 700) of free memory, so a build does not get a model server killed.
 - The web client deploys separately, from Obot-client's own timer. The two auto deploys and the manual `scripts/deploy.sh` share one lock file (`~/obot/.auto-deploy-web.lock`), so they never overlap.
-- A bad merge that passes the health check is fixed by a revert PR, never by pushing to `main`.
+- A bad merge that passes the health check is fixed by a revert PR, never by pushing to `main`. The revert keeps applied migration files and the model columns they added: `alembic upgrade head` fails when the database is at a revision the code no longer has.
 - An API restart cuts off running jobs (the startup sweep marks them), so each deploy that changes the image does too.
 - The model servers run natively and are not deployed by CD.
 
