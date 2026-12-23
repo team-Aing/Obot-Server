@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import moderation
 from app.errors import ApiError
 from app.models import ApiKey, Rag, new_id, utcnow
 
@@ -115,7 +116,10 @@ async def verify_key(db: AsyncSession, raw: str, kind: Kind) -> ApiKey | None:
     q = select(ApiKey).where(
         ApiKey.key_hash == _hash(raw), ApiKey.kind == kind, ApiKey.revoked_at.is_(None)
     )
-    return (await db.execute(q)).scalars().first()
+    key = (await db.execute(q)).scalars().first()
+    if key is not None and await moderation.key_owner_is_suspended(db, key):
+        return None
+    return key
 
 
 async def verify_embed_key(db: AsyncSession, raw: str) -> ApiKey | None:

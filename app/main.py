@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse, Response
 from sqlalchemy import delete, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app import keys
+from app import keys, moderation
 from app.config import get_settings, require_database_url
 from app.db import get_session, get_sessionmaker
 from app.documents import service as documents_service
@@ -44,6 +44,7 @@ async def _cleanup_expired(factory: async_sessionmaker[AsyncSession]) -> None:
                 now = utcnow()
                 await db.execute(delete(UserSession).where(UserSession.expires_at < now))
                 await db.execute(delete(OAuthState).where(OAuthState.expires_at < now))
+                await moderation.purge_old_failure_logs(db)
                 await db.commit()
         except Exception:
             log.exception("cleanup of expired sessions/states failed")

@@ -13,6 +13,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -62,6 +63,8 @@ class User(Base):
     github_access_token_enc: Mapped[str | None] = mapped_column(Text)
     github_refresh_token_enc: Mapped[str | None] = mapped_column(Text)
     github_token_expires_at: Mapped[datetime | None] = mapped_column(ts())
+    suspended_at: Mapped[datetime | None] = mapped_column(ts())
+    suspended_reason: Mapped[str | None] = mapped_column(String(255))
 
 
 class UserSettings(Base):
@@ -212,6 +215,7 @@ class ApiKey(Base):
     key_encrypted: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(ts(), default=utcnow)
     revoked_at: Mapped[datetime | None] = mapped_column(ts())
+    last_used_at: Mapped[datetime | None] = mapped_column(ts())
     # = rag_id while active, NULL once revoked: the unique constraint allows one active key per
     # RAG and kind (§5.1). Set by app.keys; MySQL forbids a generated column over a CASCADE FK
     # column.
@@ -274,3 +278,33 @@ class GithubInstallation(Base):
     account: Mapped[str] = mapped_column(String(255))
     repo_count: Mapped[int] = mapped_column(Integer, default=0)
     updated_at: Mapped[datetime] = mapped_column(ts(), default=utcnow)
+
+
+class FailureLog(Base):
+    """User-visible error message logged when an embed/llm API call fails (admin moderation)."""
+
+    __tablename__ = "failure_logs"
+    __table_args__ = (Index("ix_failure_logs_occurred_at", "occurred_at"), TABLE_ARGS)
+
+    log_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    key_id: Mapped[str] = mapped_column(
+        ForeignKey("api_keys.key_id", ondelete="CASCADE"), index=True
+    )
+    occurred_at: Mapped[datetime] = mapped_column(ts(), default=utcnow)
+    message: Mapped[str] = mapped_column(String(500))
+
+
+class AdminAction(Base):
+    """Audit trail for admin moderation actions (suspend / unsuspend)."""
+
+    __tablename__ = "admin_actions"
+    __table_args__ = (Index("ix_admin_actions_occurred_at", "occurred_at"), TABLE_ARGS)
+
+    action_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    admin_id: Mapped[str | None] = mapped_column(ForeignKey("users.user_id", ondelete="SET NULL"))
+    action: Mapped[str] = mapped_column(String(32))  # "suspend" | "unsuspend"
+    target_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.user_id", ondelete="SET NULL")
+    )
+    reason: Mapped[str | None] = mapped_column(String(500))
+    occurred_at: Mapped[datetime] = mapped_column(ts(), default=utcnow)

@@ -61,6 +61,8 @@ async def current_user(
     user = await db.get(User, sess.user_id)
     if user is None:
         raise ApiError(401, "UNAUTHORIZED", "로그인이 필요해요")
+    if user.suspended_at is not None:
+        raise ApiError(403, "FORBIDDEN", "계정이 정지되었어요")
     return user
 
 
