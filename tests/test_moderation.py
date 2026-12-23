@@ -14,6 +14,10 @@ from tests.conftest import make_user, sign_in
 # ---------------------------------------------------------------------------
 
 
+async def _admin(db: AsyncSession):
+    return await make_user(db, login="root", role="admin")
+
+
 async def _rag(db: AsyncSession, user_id: str) -> Rag:
     rag = Rag(
         rag_id=new_id("rag_"),
@@ -38,8 +42,7 @@ async def test_suspended_user_is_403(db, client):
     # active user gets 200
     assert (await signed.client.get("/users/me")).status_code == 200
 
-    await moderation.suspend_user(db, user, "policy violation", "admin_id")
-    await db.commit()
+    await moderation.suspend_user(db, await _admin(db), user.user_id, "policy violation")
 
     assert (await signed.client.get("/users/me")).status_code == 403
 
@@ -48,12 +51,10 @@ async def test_unsuspended_user_works(db, client):
     user = await make_user(db)
     signed = await sign_in(db, client, user)
 
-    await moderation.suspend_user(db, user, "test", "admin_id")
-    await db.commit()
+    await moderation.suspend_user(db, await _admin(db), user.user_id, "test")
     assert (await signed.client.get("/users/me")).status_code == 403
 
-    await moderation.unsuspend_user(db, user, "admin_id")
-    await db.commit()
+    await moderation.unsuspend_user(db, await _admin(db), user.user_id)
     assert (await signed.client.get("/users/me")).status_code == 200
 
 
@@ -94,8 +95,7 @@ async def test_suspended_key_owner_returns_401(db, app):
         assert res.status_code == 200
 
         # suspend owner
-        await moderation.suspend_user(db, user, "spam", "admin_id")
-        await db.commit()
+        await moderation.suspend_user(db, await _admin(db), user.user_id, "spam")
         db.expire_all()
 
         # same key → 401
@@ -197,14 +197,14 @@ async def test_log_failure_does_not_raise(sessionmaker):
         )
         db.add(rag)
         await db.commit()
-        key, _ = await keys.issue_key(db, rag.rag_id, "embed")
-        await db.commit()
 
     # must not raise, even if the message is long
-    await moderation.log_failure(sessionmaker, key.key_id, "요청이 너무 많아요")
+    await moderation.log_failure(
+        sessionmaker, user_id, "upload", "a.csv", "INVALID_FILE", "요청이 너무 많아요", rag.rag_id
+    )
 
     async with sessionmaker() as db:
-        q = select(FailureLog).where(FailureLog.key_id == key.key_id)
+        q = select(FailureLog).where(FailureLog.user_id == user_id)
         rows = (await db.execute(q)).scalars().all()
     assert len(rows) == 1
     assert rows[0].message == "요청이 너무 많아요"
@@ -217,22 +217,26 @@ async def test_log_failure_does_not_raise(sessionmaker):
 
 async def test_purge_keeps_recent_purges_old(db):
     user = await make_user(db, login="purger")
-    rag = await _rag(db, user.user_id)
-    key, _ = await keys.issue_key(db, rag.rag_id, "embed")
     await db.commit()
 
     now = utcnow()
     old_log = FailureLog(
-        log_id=new_id("flg_"),
-        key_id=key.key_id,
-        occurred_at=now - timedelta(days=91),
+        failure_id=new_id("fail_"),
+        user_id=user.user_id,
+        created_at=now - timedelta(days=91),
         message="old",
+        kind="upload",
+        target="a.csv",
+        code="INVALID_FILE",
     )
     recent_log = FailureLog(
-        log_id=new_id("flg_"),
-        key_id=key.key_id,
-        occurred_at=now - timedelta(days=1),
+        failure_id=new_id("fail_"),
+        user_id=user.user_id,
+        created_at=now - timedelta(days=1),
         message="recent",
+        kind="upload",
+        target="a.csv",
+        code="INVALID_FILE",
     )
     db.add_all([old_log, recent_log])
     await db.commit()
@@ -240,7 +244,7 @@ async def test_purge_keeps_recent_purges_old(db):
     await moderation.purge_old_failure_logs(db)
     await db.commit()
 
-    q = select(FailureLog).where(FailureLog.key_id == key.key_id)
+    q = select(FailureLog).where(FailureLog.user_id == user.user_id)
     remaining = (await db.execute(q)).scalars().all()
     assert len(remaining) == 1
     assert remaining[0].message == "recent"
