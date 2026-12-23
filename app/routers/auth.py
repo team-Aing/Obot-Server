@@ -53,10 +53,15 @@ async def github_login(
 ) -> RedirectResponse:
     if next is not None and not _NEXT_RE.match(next):
         raise ApiError(400, "VALIDATION_ERROR", "next 파라미터가 유효하지 않아요")
-    raw = await create_state(db, "github", next_url=next, user_id=opt_user and opt_user.user_id)
+    # a suspended session starts a plain login, not a link: the GitHub account chosen decides
+    suspended = opt_user is not None and opt_user.suspended_at is not None
+    link_id = opt_user.user_id if opt_user and not suspended else None
+    raw = await create_state(db, "github", next_url=next, user_id=link_id)
     await db.commit()
     cfg = get_settings()
     url = f"https://github.com/login/oauth/authorize?client_id={cfg.github_client_id}&state={raw}"
+    if suspended:  # else GitHub silently picks the suspended account again
+        url += "&prompt=select_account"
     return RedirectResponse(url, status_code=302)
 
 

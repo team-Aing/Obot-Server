@@ -322,7 +322,7 @@ Admin only, non-admin → 403. The F-16 dashboard stays as it is; these are adde
 
 - **Users:** list and search by GitHub login or name, with bot and RAG counts. An admin suspends a user with a required reason (1–255 characters) and can lift it.
   - While suspended: every signed-in request → `403 ACCOUNT_SUSPENDED` (§4.2), and the user's OBot embed and LLM keys → 401. Nothing is deleted or revoked, so lifting it restores the same keys, bots and RAGs unchanged.
-  - A suspended user cannot link another GitHub identity (§4.2) → `403 ACCOUNT_SUSPENDED`.
+  - A suspended user cannot link another GitHub identity (§4.2) → `403 ACCOUNT_SUSPENDED`. A login started from a suspended session is a plain login with GitHub's account picker, not a link: the chosen GitHub account decides, so another account signs in normally and the suspended one sees its reason again.
   - A bot that uses only the user's own keys keeps running: it never calls OBot.
   - An admin account cannot be suspended → 409.
 - **Keys:** list and search every OBot key by prefix, user or RAG name, with its last use (`last_used_at`, written after the usage record and separately from it). Only the prefix is ever returned. Force revoke needs a reason, takes effect at once and cannot be undone; the user can issue a new key (F-10). Already revoked → 409.
