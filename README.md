@@ -114,13 +114,26 @@ flowchart LR
 > [!WARNING]
 > PR에는 검색에 쓸 **문서 내용이 함께 커밋됩니다.** 공개 레포로 보내면 문서도 공개됩니다.
 
+<details>
+<summary><b>라우터가 자동으로 연결되지 않았다면</b></summary>
+<br/>
+
+`app = FastAPI()`를 찾지 못하면 PR에 라우터 연결이 빠집니다. 앱 파일에 두 줄을 직접 추가하세요.
+
+```python
+from obot_rag.router import router as obot_router
+app.include_router(obot_router)
+```
+
+</details>
+
 ### 2. 환경 변수 설정
 
 ```env
 # OBot 임베딩을 선택한 경우
 OBOT_EMBED_KEY=
 
-# 답변 LLM 키는 넷 중 하나만 설정 (OBOT_LLM_KEY는 무료)
+# 답변 LLM 키는 넷 중 하나만 설정 (OBOT_LLM_KEY는 무료, PR 생성 단계에서 발급)
 ANTHROPIC_API_KEY=
 OPENAI_API_KEY=
 GEMINI_API_KEY=
@@ -178,7 +191,7 @@ PR을 머지하면 사용자 프로젝트에 아래 엔드포인트가 추가됩
 | 필드 | 타입 | 필수 | 설명 |
 |---|---|:---:|---|
 | `message` | `string` | ✅ | 사용자 질문 (최대 1,000자) |
-| `history` | `array` | | 이전 대화 (`{"role", "content"}` 목록, 최대 20개) |
+| `history` | `array` | | 이전 대화 (`{"role", "content"}` 목록, 최대 20개, 각 `content` 1,000자) |
 | `top_k` | `integer` | | 검색할 문서 조각 수 (1–20) |
 
 ```json
@@ -197,6 +210,8 @@ PR을 머지하면 사용자 프로젝트에 아래 엔드포인트가 추가됩
   "sources": [{ "document": "faq.csv", "record_id": "12", "score": 0.83 }]
 }
 ```
+
+계산 질문의 답변은 `score`가 `null`이고, 봇에 문서가 여러 개면 `sources`가 비어 있을 수 있습니다.
 
 | 상태 코드 | 의미 |
 |:---:|---|
@@ -219,7 +234,7 @@ OBot은 **사용자의 키를 보관하지 않는 구조**로 설계되었습니
 - **사용자 임베딩**을 선택하면 OBot은 임베딩 키 값을 받지 않습니다.
 - **OBot 키는 재발급 즉시 이전 키가 폐기됩니다.** 서버에는 암호화해 저장합니다.
 - **올린 문서는 OBot 서버에 저장됩니다.** 챗봇 설정을 만들 때 문서마다 최대 20건이 Claude로 전송되니, 개인정보가 든 파일은 올리지 마세요.
-- **PR은 `obot/`로 시작하는 새 브랜치에서만** 보냅니다. 기존 브랜치에 직접 푸시하지 않습니다.
+- **`obot/`로 시작하는 브랜치에만 푸시합니다.** PR을 받을 브랜치에는 직접 푸시하지 않습니다.
 
 <br/>
 
@@ -339,7 +354,7 @@ main에서 브랜치 (feat/t1-f05-documents, feat/t2-f02-login …) → 구현 �
 → main pull → verify → 푸시 → PR (CI 실행) → 코드 리뷰 → 수정 → main pull → 머지
 ```
 
-**배포 (spec §16):** `main`에 머지되고 CI를 통과하면 운영 서버가 2분 안에 새 커밋을 확인해 자동으로 배포합니다. 상태 확인에 실패하면 이전 버전으로 돌아갑니다. **`main` 머지는 곧 운영 배포입니다.** 수동 배포는 서버에서 `bash scripts/deploy.sh`로 합니다.
+**배포 (spec §16):** `main`에 머지되고 CI를 통과하면 운영 서버가 약 2분마다 새 커밋을 확인해 자동으로 배포합니다. 상태 확인에 실패하면 이전 버전으로 돌아갑니다. **`main` 머지는 곧 운영 배포입니다.** 수동 배포는 서버에서 `bash scripts/deploy.sh`로 합니다.
 
 <br/>
 
