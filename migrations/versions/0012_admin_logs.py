@@ -21,8 +21,9 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    op.drop_table("admin_actions")
-    op.drop_table("failure_logs")
+    # if_exists: MySQL commits each DDL statement, so an interrupted run must be repeatable
+    op.drop_table("admin_actions", if_exists=True)
+    op.drop_table("failure_logs", if_exists=True)
     timestamp = sa.DateTime().with_variant(mysql.DATETIME(fsp=6), "mysql")
     op.create_table(
         "failure_logs",
