@@ -9,8 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
 from app.models import FailureLog, User
-from app.routers.admin import _user_label
-from app.routers.admin_common import ListQuery, admin_router, fetch_page, list_query, matches
+from app.routers.admin import user_label
+from app.routers.admin_common import ListQuery, admin_router, fetch_page, matches
 from app.schemas import UtcDatetime
 
 router = admin_router()
@@ -34,7 +34,7 @@ class FailuresRes(BaseModel):
 @router.get("/failures", response_model=FailuresRes, summary="Failed uploads and PR jobs")
 async def list_failures(
     kind: Literal["all", "upload", "embedding", "pull_request"] = "all",
-    page: ListQuery = Depends(list_query),
+    page: ListQuery = Depends(),
     db: AsyncSession = Depends(get_session),
 ) -> FailuresRes:
     searched = (User.github_login, User.name, FailureLog.target, FailureLog.code)
@@ -42,7 +42,7 @@ async def list_failures(
         select(
             FailureLog.failure_id,
             FailureLog.kind,
-            _user_label().label("user"),
+            user_label().label("user"),
             FailureLog.target,
             FailureLog.code,
             FailureLog.message,

@@ -114,6 +114,21 @@ async def test_upload_logs_each_failed_file_once(user_client, ids, logged):
     ]
 
 
+@pytest.mark.parametrize(
+    ("name", "data", "message"),
+    [
+        ("a.csv", b"kim,900101-1234567,900101-1234567\n", "열 이름이 겹쳐요"),
+        ("a.jsonl", b'{"900101-1234567":1,"900101-1234567":2}\n', "필드 이름이 겹쳐요"),
+    ],
+)
+async def test_file_content_quoted_to_the_user_is_not_logged(
+    user_client, ids, logged, name, data, message
+):
+    res = await _post(user_client.client, ids[1], (name, data))
+    assert "900101-1234567" in res.json()["documents"][0]["error"]["message"]
+    assert logged == [_upload(ids, name, "INVALID_FILE", message)]
+
+
 async def test_upload_too_large_logged(user_client, ids, logged, monkeypatch):
     monkeypatch.setattr(service, "max_bytes", lambda: 5)
     await _post(user_client.client, ids[1], ("a.csv", CSV))

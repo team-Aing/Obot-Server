@@ -17,7 +17,6 @@ from app.routers.admin_common import (
     ReasonReq,
     admin_router,
     fetch_page,
-    list_query,
     matches,
 )
 from app.schemas import UtcDatetime
@@ -46,7 +45,7 @@ class AdminUsersRes(BaseModel):
 @router.get("/users", response_model=AdminUsersRes, summary="List and search users")
 async def list_users(
     status: Annotated[Literal["all", "active", "suspended"], Query()] = "all",
-    page: ListQuery = Depends(list_query),
+    page: ListQuery = Depends(),
     db: AsyncSession = Depends(get_session),
 ) -> AdminUsersRes:
     bot_count = select(func.count()).where(Bot.user_id == User.user_id).correlate(User)

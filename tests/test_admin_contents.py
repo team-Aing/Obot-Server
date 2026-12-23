@@ -185,8 +185,8 @@ async def test_search_matches_own_name_literally(db, admin_client):
 
     for q, ids in [
         ("shop", ["bot_2", "bot_1"]),
-        ("FAQ", ["rag_1"]),  # its bots do not match by the RAG's name
-        ("%", ["rag_1"]),
+        ("FAQ", ["bot_2", "bot_1", "rag_1"]),  # a RAG's name also finds its bots
+        ("%", ["bot_2", "bot_1", "rag_1"]),
         ("_", ["bot_1"]),
         ("none", []),
     ]:

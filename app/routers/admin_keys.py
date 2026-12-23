@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from fastapi import Depends
+from fastapi import Depends, Response
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,13 +12,12 @@ from app.auth import require_admin
 from app.db import get_session
 from app.errors import ErrorRes
 from app.models import ApiKey, Rag, User
-from app.routers.admin import _user_label
+from app.routers.admin import user_label
 from app.routers.admin_common import (
     ListQuery,
     ReasonReq,
     admin_router,
     fetch_page,
-    list_query,
     matches,
 )
 from app.schemas import UtcDatetime
@@ -45,7 +44,7 @@ class KeysRes(BaseModel):
 @router.get("/keys", response_model=KeysRes, summary="Every OBot key, prefix only")
 async def list_keys(
     kind: Literal["all", "embed", "llm"] = "all",
-    page: ListQuery = Depends(list_query),
+    page: ListQuery = Depends(),
     db: AsyncSession = Depends(get_session),
 ) -> KeysRes:
     # named columns, not the entity: key_hash and key_encrypted are never loaded
@@ -54,7 +53,7 @@ async def list_keys(
             ApiKey.key_id,
             ApiKey.prefix,
             ApiKey.kind,
-            _user_label().label("user"),
+            user_label().label("user"),
             Rag.name.label("rag_name"),
             ApiKey.created_at,
             ApiKey.last_used_at,
@@ -82,5 +81,6 @@ async def revoke_key(
     body: ReasonReq,
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(get_session),
-) -> None:
+) -> Response:
     await moderation.revoke_key(db, admin, key_id, body.reason)
+    return Response(status_code=204)
