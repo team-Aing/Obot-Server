@@ -287,6 +287,19 @@ def _reject_over_quota(rag: Rag, item: Staged) -> Staged:
     return None, error_result(doc.filename, "FILE_TOO_LARGE", quota_message()), 0
 
 
+async def _parse_now(db: AsyncSession, factory: Factory, doc: Document) -> dict:
+    filename, rag_id = doc.filename, doc.rag_id
+    await parse_document(factory, doc.doc_id)
+    try:
+        await _reload(db, doc)
+    except ApiError as e:
+        if await db.get(Rag, rag_id, populate_existing=True) is None:
+            raise
+        # only this file is gone: the request's other files still need their result and parse
+        return error_result(filename, e.code, e.message)
+    return doc_result(doc)
+
+
 async def add_documents(
     db: AsyncSession,
     factory: Factory,
@@ -314,16 +327,16 @@ async def add_documents(
         if err is not None:
             await _log_rejected(factory, rag.user_id, rag.rag_id, err["filename"], err["error"])
 
-    later = []
-    for doc, _err, size in staged:
+    results, later = [], []
+    for doc, err, size in staged:
         if doc is None:
-            continue
-        if size <= INLINE_MAX_BYTES:
-            await parse_document(factory, doc.doc_id)
-            await _reload(db, doc)
+            results.append(err)
+        elif size <= INLINE_MAX_BYTES:
+            results.append(await _parse_now(db, factory, doc))
         else:
+            results.append(doc_result(doc))
             later.append(doc.doc_id)
-    return [err if doc is None else doc_result(doc) for doc, err, _size in staged], later
+    return results, later
 
 
 # --- replace / delete ------------------------------------------------------------------------
