@@ -357,6 +357,7 @@ Decided 2026-12-22. The web client's help window ("OBot 도우미") asks how to 
 | 401 | `UNAUTHORIZED` | No/invalid session or embed key |
 | 403 | `FORBIDDEN` | Not admin, no repo write permission |
 | 404 | `NOT_FOUND` | Missing or not owned |
+| 405 | `METHOD_NOT_ALLOWED` | Wrong HTTP method on a known path |
 | 409 | `CONFLICT` / `BRANCH_EXISTS` / `SLUG_CONFLICT` | PR in progress, duplicate name (two requests at once), branch exists, slug taken in target repo, repo already targeted by another RAG, non-draft cancel |
 | 409 | `BOT_LIMIT` | Non-admin user already owns 3 bots (decided 2026-12-22) |
 | 413 | `FILE_TOO_LARGE` | Upload over limit |
