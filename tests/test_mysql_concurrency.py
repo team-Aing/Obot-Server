@@ -8,12 +8,14 @@ from collections.abc import AsyncIterator
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.config import get_settings
 from app.db import get_session, make_engine
+from app.documents import service
 from app.main import create_app
-from app.models import ApiKey, Rag
+from app.models import ApiKey, FailureLog, Rag
 from tests.conftest import make_user, sign_in
 
 MYSQL_URL = os.environ.get("OBOT_TEST_MYSQL_URL", "")
@@ -81,3 +83,27 @@ async def test_concurrent_creates_do_not_deadlock(mysql_client):
         *(mysql_client.post("/rags", json={"embedding_mode": "obot"}) for _ in range(8))
     )
     assert [r.status_code for r in results] == [201] * 8
+
+
+async def test_failure_log_never_fails_a_parallel_upload(
+    mysql_client, mysql_maker, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("STORAGE_DIR", str(tmp_path))
+    get_settings.cache_clear()
+    app = mysql_client._transport.app
+    app.dependency_overrides[service.get_db_factory] = lambda: mysql_maker
+    rag_id = (await mysql_client.post("/rags", json={"embedding_mode": "obot"})).json()["rag_id"]
+    good, bad = ("a.csv", b"sku,price\nP1,100\n"), ("b.pdf", b"x")
+
+    # every request locks the RAG, then the user; the log's foreign keys need both rows too
+    results = await asyncio.gather(
+        *(
+            mysql_client.post(f"/rags/{rag_id}/documents", files=[("files", f) for f in files])
+            for files in [[good], [bad], [good, bad]] * 5
+        )
+    )
+    get_settings.cache_clear()
+    assert [r.status_code for r in results] == [200] * 15
+    async with mysql_maker() as db:
+        q = select(func.count()).select_from(FailureLog).where(FailureLog.rag_id == rag_id)
+        assert await db.scalar(q) == 10
