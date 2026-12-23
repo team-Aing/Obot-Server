@@ -13,7 +13,6 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
-    Index,
     Integer,
     String,
     Text,
@@ -281,30 +280,41 @@ class GithubInstallation(Base):
 
 
 class FailureLog(Base):
-    """User-visible error message logged when an embed/llm API call fails (admin moderation)."""
+    """Failed uploads, embeddings and PR jobs (F-20). User-facing code and message only."""
 
     __tablename__ = "failure_logs"
-    __table_args__ = (Index("ix_failure_logs_occurred_at", "occurred_at"), TABLE_ARGS)
+    __table_args__ = TABLE_ARGS
 
-    log_id: Mapped[str] = mapped_column(String(32), primary_key=True)
-    key_id: Mapped[str] = mapped_column(
-        ForeignKey("api_keys.key_id", ondelete="CASCADE"), index=True
+    failure_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.user_id", ondelete="CASCADE"), index=True
     )
-    occurred_at: Mapped[datetime] = mapped_column(ts(), default=utcnow)
-    message: Mapped[str] = mapped_column(String(500))
+    rag_id: Mapped[str | None] = mapped_column(
+        ForeignKey("rags.rag_id", ondelete="SET NULL"), index=True
+    )
+    kind: Mapped[str] = mapped_column(String(16))  # upload | embedding | pull_request
+    target: Mapped[str] = mapped_column(String(255))
+    code: Mapped[str] = mapped_column(String(64))
+    message: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(ts(), default=utcnow, index=True)
 
 
 class AdminAction(Base):
-    """Audit trail for admin moderation actions (suspend / unsuspend)."""
+    """Admin action log (F-20): outlives its target and its admin, so names are copied and the
+    target has no foreign key."""
 
     __tablename__ = "admin_actions"
-    __table_args__ = (Index("ix_admin_actions_occurred_at", "occurred_at"), TABLE_ARGS)
+    __table_args__ = TABLE_ARGS
 
     action_id: Mapped[str] = mapped_column(String(32), primary_key=True)
-    admin_id: Mapped[str | None] = mapped_column(ForeignKey("users.user_id", ondelete="SET NULL"))
-    action: Mapped[str] = mapped_column(String(32))  # "suspend" | "unsuspend"
-    target_user_id: Mapped[str | None] = mapped_column(
-        ForeignKey("users.user_id", ondelete="SET NULL")
+    admin_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.user_id", ondelete="SET NULL"), index=True
     )
-    reason: Mapped[str | None] = mapped_column(String(500))
-    occurred_at: Mapped[datetime] = mapped_column(ts(), default=utcnow)
+    admin_login: Mapped[str] = mapped_column(String(255))
+    # suspend | unsuspend | revoke_key | delete_bot | delete_rag
+    action: Mapped[str] = mapped_column(String(32))
+    target_type: Mapped[str] = mapped_column(String(16))  # user | key | bot | rag
+    target_id: Mapped[str] = mapped_column(String(32))
+    target_label: Mapped[str] = mapped_column(String(255))
+    reason: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(ts(), default=utcnow, index=True)

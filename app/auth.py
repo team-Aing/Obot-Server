@@ -62,7 +62,7 @@ async def current_user(
     if user is None:
         raise ApiError(401, "UNAUTHORIZED", "로그인이 필요해요")
     if user.suspended_at is not None:
-        raise ApiError(403, "FORBIDDEN", "계정이 정지되었어요")
+        raise ApiError(403, "ACCOUNT_SUSPENDED", user.suspended_reason)
     return user
 
 
