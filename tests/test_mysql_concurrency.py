@@ -8,14 +8,14 @@ from collections.abc import AsyncIterator
 
 import httpx
 import pytest
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import get_settings
 from app.db import get_session, make_engine
 from app.documents import service
 from app.main import create_app
-from app.models import ApiKey, Bot, FailureLog, Rag, UsageRecord
+from app.models import ApiKey, Document, FailureLog, Rag, UsageRecord, User, new_id
 from app.routers.metered import record_usage
 from tests.conftest import make_user, sign_in
 
@@ -130,32 +130,21 @@ async def test_parallel_usage_on_one_key_never_deadlocks(mysql_client, mysql_mak
         assert key.last_used_at is not None
 
 
-async def test_bot_creation_never_deadlocks_with_uploads_and_their_failure_log(
-    mysql_client, mysql_maker, tmp_path, monkeypatch
-):
-    monkeypatch.setenv("STORAGE_DIR", str(tmp_path))
-    get_settings.cache_clear()
-    app = mysql_client._transport.app
-    app.dependency_overrides[service.get_db_factory] = lambda: mysql_maker
+async def test_bot_creation_locks_the_rag_before_the_user(mysql_client, mysql_maker):
     c = mysql_client
     rag_id = (await c.post("/rags", json={"embedding_mode": "obot"})).json()["rag_id"]
-    url = f"/rags/{rag_id}/documents"
-    docs = (await c.post(url, files=[("files", ("a.csv", b"a,b\n1,2\n"))])).json()["documents"]
-    bot = {"rag_id": rag_id, "name": "b", "doc_ids": [docs[0]["doc_id"]], "role": "r"}
-    bot |= {"tone": "friendly", "language": "ko", "system_prompt": "p"}
-
-    async def create(n: int) -> int:
-        bot_id = (res := await c.post("/bots", json=bot | {"slug": f"s{n}"})).json().get("bot_id")
-        if bot_id:  # stay under the bot limit, so that every round really inserts
-            async with mysql_maker() as db:
-                await db.execute(delete(Bot).where(Bot.bot_id == bot_id))
-                await db.commit()
-        return res.status_code
-
-    async def upload(n: int) -> int:
-        files = [("files", (f"{n}.csv", b"a,b\n1,2\n")), ("files", ("x.pdf", b"x"))]
-        return (await c.post(url, files=files)).status_code
-
-    codes = [await asyncio.gather(create(n), upload(n)) for n in range(40)]
-    get_settings.cache_clear()
-    assert codes == [[201, 200]] * 40
+    async with mysql_maker() as db:
+        rag = await db.get(Rag, rag_id)
+        doc = Document(doc_id=new_id("doc_"), rag_id=rag_id, name="a", slug="a", filename="a.csv")
+        doc.format, doc.status = "csv", "ok"
+        db.add(doc)
+        await db.commit()
+        # an upload in progress: it holds the RAG and asks for the user next
+        await db.refresh(rag, with_for_update=True)
+        bot = {"rag_id": rag_id, "name": "b", "slug": "b", "doc_ids": [doc.doc_id]}
+        request = asyncio.create_task(c.post("/bots", json=bot))
+        await asyncio.sleep(0.5)
+        assert not request.done()  # waits for the RAG, and must not hold the user meanwhile
+        await db.get(User, rag.user_id, with_for_update=True)
+        await db.commit()
+    assert (await request).status_code == 201

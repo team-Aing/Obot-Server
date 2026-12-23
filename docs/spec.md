@@ -334,7 +334,7 @@ Admin only, non-admin → 403. The F-16 dashboard stays as it is; these are adde
   - Failures from before this feature are not back-filled.
 - **Admin action log:** every suspend, unsuspend, revoke and delete is recorded in the same transaction as the action. Never edited or deleted. No screen yet (later).
 - **Existing services keep working (release condition).** Short downtime of the embedding and LLM APIs is acceptable while this is built, but once it ships everything that existed before must work without the user doing anything:
-  - Every key active before the change is still active and accepted, with the same value. Migrations only add nullable columns and new tables; they never update or delete rows of `api_keys`, `users`, `rags`, `bots` or `documents`.
+  - Every key active before the change is still active and accepted, with the same value. Migrations only add nullable columns and new tables (`0012` also rebuilds the two log tables of `0011`, which nothing had written to); they never update or delete rows of `api_keys`, `users`, `rags`, `bots` or `documents`.
   - `OBOT_KEY_ENCRYPTION_KEY` and the vectors behind `obot-embed` (F-15) do not change.
   - Requests of users who are not suspended behave exactly as before. A failure to store `last_used_at` never fails a model API call that would have succeeded.
 - ⏳ Later: action log screen, PR list with retry, server status, service settings (upload size, bots per user, pause sign-ups), notice banner, inbox, funnel and test-account filters.
@@ -504,7 +504,7 @@ A duplicate name gets a free suffix; the response has the name that was saved (F
 
 **`DELETE /rags/{rag_id}?shipped=true`** → `204`. `shipped` (default `false`) must be `true` to delete a RAG that is not `draft`, so quitting the wizard (a plain `DELETE`) never drops a shipped one. Deletes the RAG with its documents, cached fills and vectors, bots, PR records, usage, and keys (the keys stop working at once), and releases its name and repo (F-06). Nothing changes on GitHub: merged code and branches stay, and the user removes them. An open PR stays open on GitHub and OBot stops following it. 409: a PR of this RAG is `creating`; a RAG that is not `draft` still has bots (delete them first) or `shipped` is not `true`.
 
-**`POST /rags/{rag_id}/documents`** — multipart `files[]`, `names[]` (optional; default = filename). Always `200` with per-document results:
+**`POST /rags/{rag_id}/documents`** — multipart `files[]`, `names[]` (optional; default = filename). Always `200` with per-document results: A document deleted while the request runs is an error result with code `NOT_FOUND`; the RAG itself deleted → 404.
 ```json
 {"documents":[
   {"doc_id":"doc_1","name":"상품 목록","slug":"products","filename":"products.csv","format":"csv","records":128,"fields":9,"status":"ok"},
@@ -1203,7 +1203,7 @@ Every merge to `main` deploys automatically (no manual approval, no staging). **
 - A failed build leaves the running version. An unhealthy deploy goes back to the previous image (`obot-server:rollback-auto`), checkout, compose file and proxy config, without a down-migration, so migrations must be backward compatible with the previous release. A failed commit is not retried until the next commit or `auto-deploy.sh --force`.
 - It waits while the server has less than `MIN_FREE_MB` (default 700) of free memory, so a build does not get a model server killed.
 - The web client deploys separately, from Obot-client's own timer. The two auto deploys and the manual `scripts/deploy.sh` share one lock file (`~/obot/.auto-deploy-web.lock`), so they never overlap.
-- A bad merge that passes the health check is fixed by a revert PR, never by pushing to `main`. The revert keeps applied migration files and the model columns they added: `alembic upgrade head` fails when the database is at a revision the code no longer has.
+- A bad merge that passes the health check is fixed by a revert PR, never by pushing to `main`. The revert keeps applied migration files, the models that match them and the code that uses those tables (for F-20: `FailureLog`, `AdminAction` and the failure log clean-up): `alembic upgrade head` fails when the database is at a revision the code no longer has.
 - An API restart cuts off running jobs (the startup sweep marks them), so each deploy that changes the image does too.
 - The model servers run natively and are not deployed by CD.
 
