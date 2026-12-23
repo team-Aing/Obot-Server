@@ -3,12 +3,14 @@
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import delete, event, update
+from sqlalchemy import delete, event, select, update
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
 from app import moderation
 from app.documents import service
-from app.models import Document, PullRequest, new_id, utcnow
+from app.models import Document, FailureLog, PullRequest, Rag, new_id, utcnow
 from app.pipeline import job
 from app.pipeline.claude_fill import LlmError
 from app.pipeline.embed import EmbedError
@@ -292,3 +294,96 @@ async def test_discarded_result_not_logged(db, sessionmaker, rag, logged):
     db.expire_all()
     assert (await db.get(PullRequest, pr_id)).status == "merged"
     assert logged == []
+
+
+# --- the log never changes an outcome (real log_failure) -------------------------------------
+
+
+@pytest.fixture(params=["session", "insert"])
+async def break_log(request, monkeypatch):
+    """Call it to make every later log_failure hit a DB error, in its first read or its insert."""
+    if request.param == "insert":
+
+        def fail(*_args):
+            raise OperationalError("INSERT", {}, Exception("db down"))
+
+        yield lambda: event.listen(FailureLog, "before_insert", fail)
+        event.remove(FailureLog, "before_insert", fail)
+        return
+    engine = create_async_engine("sqlite+aiosqlite://")  # no tables: every statement fails
+    log_failure = moderation.log_failure
+
+    async def with_broken_session(_factory, *args):
+        await log_failure(async_sessionmaker(engine), *args)
+
+    yield lambda: monkeypatch.setattr(moderation, "log_failure", with_broken_session)
+    await engine.dispose()
+
+
+async def _failures(db) -> list[FailureLog]:
+    return list((await db.execute(select(FailureLog))).scalars())
+
+
+async def _same_outcome(db, user, break_log, caplog, scenario) -> None:
+    """Run `scenario` on a fresh RAG with the log working, then broken."""
+    outcomes = []
+    for broken in (False, True):
+        if broken:
+            break_log()
+        await db.refresh(user)  # expired by the first run
+        rag = await make_rag(db, user)
+        result = await scenario(rag)
+        db.expire_all()
+        await db.refresh(rag)
+        q = select(Document).where(Document.rag_id == rag.rag_id)
+        docs = [
+            (d.filename, d.status, d.progress, d.records, d.error)
+            for d in (await db.execute(q)).scalars()
+        ]
+        outcomes.append((result, rag.status, docs))
+        assert len(await _failures(db)) == 1  # the working run's
+        assert ("could not write the failure log" in caplog.text) == broken
+        rag.name = None  # unique per user: free it for the second run
+        await db.commit()
+    assert outcomes[0] == outcomes[1]
+
+
+@pytest.mark.parametrize("file", [("b.pdf", b"x"), ("bad.jsonl", BAD_JSONL)])
+async def test_broken_log_keeps_upload_outcome(db, user_client, break_log, caplog, file):
+    async def upload(rag):
+        res = await _post(user_client.client, rag.rag_id, file)
+        (doc,) = res.json()["documents"]
+        assert (res.status_code, doc["status"]) == (200, "error")
+        doc.pop("doc_id")
+        return doc
+
+    await _same_outcome(db, user_client.user, break_log, caplog, upload)
+
+
+async def test_broken_log_keeps_failed_job_outcome(
+    db, sessionmaker, user_client, break_log, caplog
+):
+    async def fail_job(rag):
+        await add_doc(db, rag, "products")
+        pr_id = await _creating(db, rag)
+        fake = FakeDeps(fill_error=LlmError("Claude 오류"))
+        await job.run_pr_job(sessionmaker, pr_id, fake.as_job_deps())
+        db.expire_all()
+        pr = await db.get(PullRequest, pr_id)
+        assert pr.status == "failed"
+        return pr.status, pr.error, pr.number, pr.progress
+
+    await _same_outcome(db, user_client.user, break_log, caplog, fail_job)
+
+
+async def test_log_for_deleted_rag_or_user(db, sessionmaker, rag, ids, caplog):
+    user_id, rag_id = ids
+    await db.execute(delete(Rag).where(Rag.rag_id == rag_id))
+    await db.commit()
+    args = "upload", "a.csv", "INVALID_FILE", "bad", rag_id
+    await moderation.log_failure(sessionmaker, "u_gone", *args)
+    assert await _failures(db) == []
+    await moderation.log_failure(sessionmaker, user_id, *args)
+    (row,) = await _failures(db)
+    assert (row.user_id, row.rag_id, row.target) == (user_id, None, "a.csv")
+    assert not caplog.records  # handled, not swallowed as an error

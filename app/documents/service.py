@@ -9,6 +9,7 @@ from typing import Any
 
 from fastapi import UploadFile
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app import keys, moderation
@@ -294,6 +295,7 @@ async def add_documents(
     names: list[str] | None,
 ) -> tuple[list[dict], list[str]]:
     """Returns the §7.3 results in upload order and the doc ids left for background parsing."""
+    rag_id = rag.rag_id  # a failed lock or commit expires `rag`
     staged: list[Staged] = []
     try:
         for i, upload in enumerate(uploads):
@@ -305,7 +307,7 @@ async def add_documents(
     except BaseException:
         for doc, _, _ in staged:
             if doc is not None:
-                storage.remove_doc(rag.rag_id, doc.doc_id)
+                storage.remove_doc(rag_id, doc.doc_id)
         raise
     staged = [_reject_over_quota(rag, s) if s[0] and s[0].doc_id in over else s for s in staged]
     for _, err, _ in staged:
@@ -318,7 +320,7 @@ async def add_documents(
             continue
         if size <= INLINE_MAX_BYTES:
             await parse_document(factory, doc.doc_id)
-            await db.refresh(doc)
+            await _reload(db, doc)
         else:
             later.append(doc.doc_id)
     return [err if doc is None else doc_result(doc) for doc, err, _size in staged], later
@@ -332,6 +334,14 @@ async def get_rag_doc(db: AsyncSession, rag: Rag, doc_id: str) -> Document:
     if doc is None or doc.rag_id != rag.rag_id:
         raise ApiError(404, "NOT_FOUND", "문서를 찾을 수 없어요")
     return doc
+
+
+async def _reload(db: AsyncSession, doc: Document) -> None:
+    """`doc` as its parse left it."""
+    try:
+        await db.refresh(doc)
+    except InvalidRequestError:  # deleted since the upload committed, alone or with its RAG
+        raise ApiError(404, "NOT_FOUND", "문서를 찾을 수 없어요") from None
 
 
 async def get_processed_doc(db: AsyncSession, rag: Rag, doc_id: str) -> Document:
@@ -395,7 +405,7 @@ async def replace_document(
     if size > INLINE_MAX_BYTES:
         return {"doc_id": doc_id, "status": "processing", "progress": 0}, True
     await parse_document(factory, doc_id)
-    await db.refresh(doc)
+    await _reload(db, doc)
     body = {"doc_id": doc_id, "status": doc.status}
     return body | ({"records": doc.records} if doc.status == "ok" else {"error": doc.error}), False
 
