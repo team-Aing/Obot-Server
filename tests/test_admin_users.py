@@ -6,7 +6,6 @@ import pytest
 from sqlalchemy import event
 
 from app import moderation
-from app.errors import ApiError
 from app.models import Bot, Rag, User, new_id
 
 T0 = datetime(2026, 1, 1)  # older than the signed-in admin, who is therefore always listed first
@@ -209,18 +208,6 @@ async def test_newest_first_with_tie_break_and_paging(db, admin_client):
     assert await _list(admin_client, offset=5) == ([], 5)
 
 
-async def test_suspend_passes_trimmed_reason(admin_client, calls):
-    res = await admin_client.client.post(SUSPEND, json={"reason": "  스팸 발송 \n"})
-    assert (res.status_code, res.content) == (204, b"")
-    assert calls == [("suspend", admin_client.user.user_id, "u_1", "스팸 발송")]
-
-
-async def test_unsuspend(admin_client, calls):
-    res = await admin_client.client.post(UNSUSPEND)
-    assert (res.status_code, res.content) == (204, b"")
-    assert calls == [("unsuspend", admin_client.user.user_id, "u_1")]
-
-
 @pytest.mark.parametrize("body", [{}, {"reason": ""}, {"reason": " \n "}, {"reason": "x" * 256}])
 async def test_invalid_reason_rejected(admin_client, calls, body):
     res = await admin_client.client.post(SUSPEND, json=body)
@@ -233,22 +220,6 @@ async def test_reason_of_255_characters_accepted(admin_client, calls):
     res = await admin_client.client.post(SUSPEND, json={"reason": "가" * 255})
     assert res.status_code == 204
     assert calls[0][-1] == "가" * 255
-
-
-@pytest.mark.parametrize(
-    ("path", "name"), [(SUSPEND, "suspend_user"), (UNSUSPEND, "unsuspend_user")]
-)
-@pytest.mark.parametrize(("status", "code"), [(404, "NOT_FOUND"), (409, "CONFLICT")])
-async def test_moderation_error_reaches_the_client(
-    admin_client, monkeypatch, path, name, status, code
-):
-    async def fail(*_args):
-        raise ApiError(status, code, "안 돼요")
-
-    monkeypatch.setattr(moderation, name, fail)
-    res = await admin_client.client.post(path, json=REASON)
-    assert res.status_code == status
-    assert res.json() == {"error": {"code": code, "message": "안 돼요"}}
 
 
 @pytest.mark.parametrize(

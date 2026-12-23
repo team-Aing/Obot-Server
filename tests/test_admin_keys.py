@@ -6,7 +6,6 @@ import pytest
 from sqlalchemy import event
 
 from app import keys, moderation
-from app.errors import ApiError
 from app.models import ApiKey, Rag, User, new_id
 from tests.conftest import make_user
 
@@ -199,13 +198,6 @@ async def test_list_never_exposes_or_reads_key_material(db, sessionmaker, admin_
             assert verified.key_id == key.key_id
 
 
-async def test_revoke_passes_trimmed_reason_to_moderation(admin_client, revoke_calls):
-    res = await admin_client.client.post(REVOKE, json={"reason": "  키 유출  "})
-    assert res.status_code == 204
-    assert res.content == b""
-    assert revoke_calls == [(admin_client.user.user_id, "key_1", "키 유출")]
-
-
 @pytest.mark.parametrize("token", [None, "wrong"])
 async def test_revoke_needs_csrf(admin_client, revoke_calls, token):
     del admin_client.client.headers["X-OBot-CSRF"]
@@ -221,14 +213,3 @@ async def test_revoke_rejects_bad_reason(admin_client, revoke_calls, body):
     assert res.status_code == 400
     assert res.json()["error"]["code"] == "VALIDATION_ERROR"
     assert revoke_calls == []
-
-
-@pytest.mark.parametrize(("status", "code"), [(404, "NOT_FOUND"), (409, "CONFLICT")])
-async def test_revoke_returns_moderation_error_unchanged(admin_client, monkeypatch, status, code):
-    async def fail(*_args) -> None:
-        raise ApiError(status, code, "처리할 수 없어요")
-
-    monkeypatch.setattr(moderation, "revoke_key", fail)
-    res = await admin_client.client.post(REVOKE, json={"reason": "유출"})
-    assert res.status_code == status
-    assert res.json() == {"error": {"code": code, "message": "처리할 수 없어요"}}

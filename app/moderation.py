@@ -88,7 +88,9 @@ async def revoke_key(db: AsyncSession, admin: User, key_id: str, reason: str) ->
     await db.commit()
 
 
-async def admin_delete_bot(db: AsyncSession, admin: User, bot_id: str) -> None:
+async def admin_delete_bot(
+    db: AsyncSession, admin: User, bot_id: str, with_data: bool = False
+) -> None:
     from app.documents.service import lock_for_write
 
     bot = await db.get(Bot, bot_id)
@@ -102,7 +104,12 @@ async def admin_delete_bot(db: AsyncSession, admin: User, bot_id: str) -> None:
         raise _not_found("봇을 찾을 수 없어요")
     others = select(Bot.bot_id).where(Bot.rag_id == rag.rag_id, Bot.bot_id != bot_id).limit(1)
     last = await db.scalar(others) is None
+    if last and not with_data:  # a stale page told the admin that the data stays
+        msg = "이 데이터를 쓰는 마지막 봇이라 데이터도 함께 지워져요. 새로고침한 뒤 확인해 주세요"
+        raise ApiError(409, "CONFLICT", msg)
     _record(db, admin, "delete_bot", "bot", bot_id, bot.name)
+    if last:
+        _record(db, admin, "delete_rag", "rag", rag.rag_id, rag.name or rag.rag_id)
     await db.delete(rag if last else bot)  # F-13: the last bot takes its RAG along (cascade)
     await db.commit()
     if last:

@@ -106,10 +106,11 @@ async def list_contents(
 )
 async def delete_bot(
     bot_id: str,
+    with_data: bool = False,
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(get_session),
 ) -> Response:
-    await moderation.admin_delete_bot(db, admin, bot_id)
+    await moderation.admin_delete_bot(db, admin, bot_id, with_data)
     return Response(status_code=204)
 
 
