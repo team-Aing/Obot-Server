@@ -112,7 +112,7 @@ Core principles:
 - **CSRF:** every state-changing request (POST/PUT/PATCH/DELETE) must carry the header `X-OBot-CSRF` matching a token returned by `GET /users/me` (double-submit). Webhook, embedding, and LLM endpoints are exempt (they use signatures/keys), and so is `POST /guide/chat` (public, changes no state).
 - **First login:** create the account, set `is_new=true`, redirect to `/welcome`. Returning users → `/`.
 - **Account identities:** one OBot account holds a GitHub identity.
-  - Calling the GitHub login endpoint **while signed in** links the identity to the current account instead of creating a new session.
+  - Calling the GitHub login endpoint **while signed in** links the identity to the current account instead of creating a new session (except from a suspended session, F-20).
   - Linking an identity that already belongs to another OBot account → `409 CONFLICT`. Accounts are never auto-merged.
 - **Suspension (F-20):** every request of a suspended user that needs a signed-in user returns `403 ACCOUNT_SUSPENDED` with the reason in `message`. Login still works and sessions stay, so the web UI can show the reason and lifting the suspension restores access at once.
 
@@ -206,7 +206,7 @@ Static content served by the web client. Server: no work beyond auth endpoints.
 - AC2: Callback with invalid/missing `state` or `code` → 400, no session.
 - AC3: First login creates a User with `is_new=true` and redirects to `/welcome`; returning user redirects to `/` and `is_new` becomes `false`.
 - AC4: Logout deletes the session (204). RAGs and bots remain.
-- AC5: Login while signed in links the identity to the current account and redirects back (`/` or the `next` URL). Identity already linked elsewhere → 409, nothing changes.
+- AC5: Login while signed in links the identity to the current account (except from a suspended session, F-20) and redirects back (`/` or the `next` URL). Identity already linked elsewhere → 409, nothing changes.
 
 ### F-03 Main & welcome ✅ (stats ⏳)
 - Top menu: Home · My Data (RAGs) · Bots · Settings.
@@ -322,7 +322,7 @@ Admin only, non-admin → 403. The F-16 dashboard stays as it is; these are adde
 
 - **Users:** list and search by GitHub login or name, with bot and RAG counts. An admin suspends a user with a required reason (1–255 characters) and can lift it.
   - While suspended: every signed-in request → `403 ACCOUNT_SUSPENDED` (§4.2), and the user's OBot embed and LLM keys → 401. Nothing is deleted or revoked, so lifting it restores the same keys, bots and RAGs unchanged.
-  - A suspended user cannot link another GitHub identity (§4.2) → `403 ACCOUNT_SUSPENDED`.
+  - A suspended user cannot link another GitHub identity (§4.2) → `403 ACCOUNT_SUSPENDED`. A login started from a suspended session is a plain login with GitHub's account picker, not a link: the chosen GitHub account decides, so another account signs in normally and the suspended one sees its reason again.
   - A bot that uses only the user's own keys keeps running: it never calls OBot.
   - An admin account cannot be suspended → 409.
 - **Keys:** list and search every OBot key by prefix, user or RAG name, with its last use (`last_used_at`, written after the usage record and separately from it). Only the prefix is ever returned. Force revoke needs a reason, takes effect at once and cannot be undone; the user can issue a new key (F-10). Already revoked → 409.
