@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.models import User, new_id
+from app.models import User, new_id, utcnow
 from app.oauth_state import create_state
 from tests.conftest import make_user, sign_in
 
@@ -240,6 +240,41 @@ async def test_callback_duplicate_link_is_409(app, db: AsyncSession):
         await db.commit()
         r = await c.get(f"/auth/github/callback?code=abc&state={raw}", follow_redirects=False)
     assert r.status_code == 409
+
+
+@pytest.mark.parametrize("taken", [False, True])
+async def test_suspended_user_cannot_link_another_identity(gh_client, db: AsyncSession, taken):
+    """F-20: moving to another GitHub id would free the suspended one for a new account."""
+    user = await make_user(db)
+    user.suspended_at, user.suspended_reason = utcnow(), "spam"
+    if taken:
+        db.add(User(user_id=new_id("u_"), github_id=12345, github_login="gh_user", name="B"))
+    before = (user.github_id, user.github_login, user.github_access_token_enc)
+    raw = await create_state(db, "github", user_id=user.user_id)
+    await db.commit()
+    r = await gh_client.get(f"/auth/github/callback?code=abc&state={raw}", follow_redirects=False)
+    assert r.status_code == 403
+    assert r.json()["error"] == {"code": "ACCOUNT_SUSPENDED", "message": "spam"}
+    await db.refresh(user)
+    assert (user.github_id, user.github_login, user.github_access_token_enc) == before
+
+
+@pytest.mark.parametrize("link", [True, False])
+async def test_suspended_user_can_log_in_with_same_identity(gh_client, db: AsyncSession, link):
+    """F-20: login still works, so the web UI can show the reason."""
+    user = await make_user(db)
+    user.github_id = 12345
+    user.suspended_at, user.suspended_reason = utcnow(), "spam"
+    if link:
+        await sign_in(db, gh_client, user)
+    raw = await create_state(db, "github", user_id=user.user_id if link else None)
+    await db.commit()
+    r = await gh_client.get(f"/auth/github/callback?code=abc&state={raw}", follow_redirects=False)
+    assert r.status_code == 302
+    gh_client.base_url = "https://test"  # the login cookie is Secure
+    me = await gh_client.get("/users/me")
+    assert me.status_code == 403
+    assert me.json()["error"] == {"code": "ACCOUNT_SUSPENDED", "message": "spam"}
 
 
 # ── Logout ─────────────────────────────────────────────────────────────────────

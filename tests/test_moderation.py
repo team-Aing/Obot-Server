@@ -14,6 +14,10 @@ from tests.conftest import make_user, sign_in
 # ---------------------------------------------------------------------------
 
 
+async def _admin(db: AsyncSession):
+    return await make_user(db, login="root", role="admin")
+
+
 async def _rag(db: AsyncSession, user_id: str) -> Rag:
     rag = Rag(
         rag_id=new_id("rag_"),
@@ -38,8 +42,7 @@ async def test_suspended_user_is_403(db, client):
     # active user gets 200
     assert (await signed.client.get("/users/me")).status_code == 200
 
-    await moderation.suspend_user(db, user, "policy violation", "admin_id")
-    await db.commit()
+    await moderation.suspend_user(db, await _admin(db), user.user_id, "policy violation")
 
     assert (await signed.client.get("/users/me")).status_code == 403
 
@@ -48,12 +51,10 @@ async def test_unsuspended_user_works(db, client):
     user = await make_user(db)
     signed = await sign_in(db, client, user)
 
-    await moderation.suspend_user(db, user, "test", "admin_id")
-    await db.commit()
+    await moderation.suspend_user(db, await _admin(db), user.user_id, "test")
     assert (await signed.client.get("/users/me")).status_code == 403
 
-    await moderation.unsuspend_user(db, user, "admin_id")
-    await db.commit()
+    await moderation.unsuspend_user(db, await _admin(db), user.user_id)
     assert (await signed.client.get("/users/me")).status_code == 200
 
 
@@ -94,8 +95,7 @@ async def test_suspended_key_owner_returns_401(db, app):
         assert res.status_code == 200
 
         # suspend owner
-        await moderation.suspend_user(db, user, "spam", "admin_id")
-        await db.commit()
+        await moderation.suspend_user(db, await _admin(db), user.user_id, "spam")
         db.expire_all()
 
         # same key → 401
@@ -130,7 +130,7 @@ async def test_active_key_works(db, app):
 
 
 # ---------------------------------------------------------------------------
-# record_usage: last_used_at updated in the same transaction
+# record_usage: last_used_at is best effort, after the usage commit
 # ---------------------------------------------------------------------------
 
 
@@ -149,29 +149,32 @@ async def test_record_usage_sets_last_used_at(db):
     assert key.last_used_at is not None
 
 
-async def test_record_usage_last_used_at_in_same_commit(db):
-    """last_used_at and usage tokens must be persisted in the same commit."""
-    from sqlalchemy import func
+async def test_record_usage_survives_a_failed_last_used_at(db, caplog):
+    from sqlalchemy import text
 
     from app.models import UsageRecord
     from app.routers.metered import record_usage
 
     user = await make_user(db, login="meter2")
     rag = await _rag(db, user.user_id)
-    key, _ = await keys.issue_key(db, rag.rag_id, "embed")
+    key, raw = await keys.issue_key(db, rag.rag_id, "embed")
+    await db.execute(
+        text(
+            "CREATE TRIGGER no_key_update BEFORE UPDATE ON api_keys "
+            "BEGIN SELECT RAISE(ABORT, 'refused'); END"
+        )
+    )
     await db.commit()
+    key_id, prefix = key.key_id, key.prefix
 
     await record_usage(db, key, 42)
 
     await db.refresh(key)
-    usage = (
-        await db.execute(
-            select(func.sum(UsageRecord.tokens)).where(UsageRecord.key_id == key.key_id)
-        )
-    ).scalar()
-    # both must be persisted in the same commit
-    assert key.last_used_at is not None
-    assert usage == 42
+    assert key.last_used_at is None
+    usage = (await db.execute(select(UsageRecord).where(UsageRecord.key_id == key_id))).scalar_one()
+    assert (usage.requests, usage.tokens) == (1, 42)
+    assert prefix in caplog.text
+    assert raw not in caplog.text
 
 
 # ---------------------------------------------------------------------------
@@ -197,14 +200,14 @@ async def test_log_failure_does_not_raise(sessionmaker):
         )
         db.add(rag)
         await db.commit()
-        key, _ = await keys.issue_key(db, rag.rag_id, "embed")
-        await db.commit()
 
     # must not raise, even if the message is long
-    await moderation.log_failure(sessionmaker, key.key_id, "요청이 너무 많아요")
+    await moderation.log_failure(
+        sessionmaker, user_id, "upload", "a.csv", "INVALID_FILE", "요청이 너무 많아요", rag.rag_id
+    )
 
     async with sessionmaker() as db:
-        q = select(FailureLog).where(FailureLog.key_id == key.key_id)
+        q = select(FailureLog).where(FailureLog.user_id == user_id)
         rows = (await db.execute(q)).scalars().all()
     assert len(rows) == 1
     assert rows[0].message == "요청이 너무 많아요"
@@ -217,22 +220,26 @@ async def test_log_failure_does_not_raise(sessionmaker):
 
 async def test_purge_keeps_recent_purges_old(db):
     user = await make_user(db, login="purger")
-    rag = await _rag(db, user.user_id)
-    key, _ = await keys.issue_key(db, rag.rag_id, "embed")
     await db.commit()
 
     now = utcnow()
     old_log = FailureLog(
-        log_id=new_id("flg_"),
-        key_id=key.key_id,
-        occurred_at=now - timedelta(days=91),
+        failure_id=new_id("fail_"),
+        user_id=user.user_id,
+        created_at=now - timedelta(days=91),
         message="old",
+        kind="upload",
+        target="a.csv",
+        code="INVALID_FILE",
     )
     recent_log = FailureLog(
-        log_id=new_id("flg_"),
-        key_id=key.key_id,
-        occurred_at=now - timedelta(days=1),
+        failure_id=new_id("fail_"),
+        user_id=user.user_id,
+        created_at=now - timedelta(days=1),
         message="recent",
+        kind="upload",
+        target="a.csv",
+        code="INVALID_FILE",
     )
     db.add_all([old_log, recent_log])
     await db.commit()
@@ -240,7 +247,7 @@ async def test_purge_keeps_recent_purges_old(db):
     await moderation.purge_old_failure_logs(db)
     await db.commit()
 
-    q = select(FailureLog).where(FailureLog.key_id == key.key_id)
+    q = select(FailureLog).where(FailureLog.user_id == user.user_id)
     remaining = (await db.execute(q)).scalars().all()
     assert len(remaining) == 1
     assert remaining[0].message == "recent"

@@ -15,7 +15,7 @@ import numpy as np
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app import keys
+from app import keys, moderation
 from app.documents import storage
 from app.documents.schema import DocSchema
 from app.errors import ApiError
@@ -367,6 +367,10 @@ async def _fail(factory: Factory, pr_id: str, code: str, message: str) -> None:
             )
             pr.status, rag.status = "failed", "failed" if merged else "draft"
         await db.commit()
+    # after the session: the log's insert needs the RAG row locked above, from another connection
+    kind = "embedding" if code == "EMBED_ERROR" else "pull_request"
+    target = rag.name or rag.rag_id
+    await moderation.log_failure(factory, rag.user_id, kind, target, code, message, rag.rag_id)
 
 
 async def run_pr_job(factory: Factory, pr_id: str, deps: JobDeps) -> None:

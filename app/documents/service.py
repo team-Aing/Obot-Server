@@ -9,9 +9,10 @@ from typing import Any
 
 from fastapi import UploadFile
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app import keys
+from app import keys, moderation
 from app.config import get_settings
 from app.db import get_sessionmaker
 from app.documents import storage
@@ -110,6 +111,15 @@ async def mark_doc_written(db: AsyncSession, rag: Rag, doc: Document, shipped: b
         pr.doc_ids = [d for d in pr.doc_ids or [] if d != doc.doc_id]
 
 
+async def _log_rejected(
+    factory: Factory, user_id: str, rag_id: str, filename: str, error: dict
+) -> None:
+    """Failure log (F-20). Its insert needs the user and RAG rows from another connection: call it
+    only after the session that locked them has committed or rolled back."""
+    code, message = error["code"], error["message"]
+    await moderation.log_failure(factory, user_id, "upload", filename, code, message, rag_id)
+
+
 # --- parsing ---------------------------------------------------------------------------------
 
 
@@ -152,6 +162,8 @@ async def parse_document(factory: Factory, doc_id: str) -> None:
         if doc is None or doc.status != "processing":
             return
         path, fmt, rag_id = source_path(doc), doc.format, doc.rag_id
+        user_id = await db.scalar(select(Rag.user_id).where(Rag.rag_id == rag_id))
+    log_error = None
     try:
         large = path.stat().st_size > INLINE_MAX_BYTES
         async with LARGE_PARSES if large else contextlib.nullcontext():
@@ -162,17 +174,19 @@ async def parse_document(factory: Factory, doc_id: str) -> None:
         values |= {"fields": fields, "error": None}
     except ParseError as e:
         values = {"status": "error", "error": {"code": e.code, "message": e.message}}
+        log_error = {"code": e.code, "message": e.log_message}
     except Exception:
         log.exception("parsing document %s failed", doc_id)
-        values = {
-            "status": "error",
-            "error": {"code": "INVALID_FILE", "message": "파일을 읽지 못했어요"},
-        }
+        log_error = {"code": "INVALID_FILE", "message": "파일을 읽지 못했어요"}
+        values = {"status": "error", "error": log_error}
     async with factory() as db:
         await db.execute(update(Document).where(Document.doc_id == doc_id).values(**values))
         await db.commit()
         if await db.get(Document, doc_id) is None:  # deleted while parsing: we wrote files again
             storage.remove_doc(rag_id, doc_id)
+            return
+    if log_error:
+        await _log_rejected(factory, user_id, rag_id, doc.filename, log_error)
 
 
 async def resume_processing(factory: Factory, before: datetime) -> None:
@@ -273,6 +287,19 @@ def _reject_over_quota(rag: Rag, item: Staged) -> Staged:
     return None, error_result(doc.filename, "FILE_TOO_LARGE", quota_message()), 0
 
 
+async def _parse_now(db: AsyncSession, factory: Factory, doc: Document) -> dict:
+    filename, rag_id = doc.filename, doc.rag_id
+    await parse_document(factory, doc.doc_id)
+    try:
+        await _reload(db, doc)
+    except ApiError as e:
+        if await db.get(Rag, rag_id, populate_existing=True) is None:
+            raise
+        # only this file is gone: the request's other files still need their result and parse
+        return error_result(filename, e.code, e.message)
+    return doc_result(doc)
+
+
 async def add_documents(
     db: AsyncSession,
     factory: Factory,
@@ -281,6 +308,7 @@ async def add_documents(
     names: list[str] | None,
 ) -> tuple[list[dict], list[str]]:
     """Returns the §7.3 results in upload order and the doc ids left for background parsing."""
+    rag_id = rag.rag_id  # a failed lock or commit expires `rag`
     staged: list[Staged] = []
     try:
         for i, upload in enumerate(uploads):
@@ -292,20 +320,23 @@ async def add_documents(
     except BaseException:
         for doc, _, _ in staged:
             if doc is not None:
-                storage.remove_doc(rag.rag_id, doc.doc_id)
+                storage.remove_doc(rag_id, doc.doc_id)
         raise
     staged = [_reject_over_quota(rag, s) if s[0] and s[0].doc_id in over else s for s in staged]
+    for _, err, _ in staged:
+        if err is not None:
+            await _log_rejected(factory, rag.user_id, rag.rag_id, err["filename"], err["error"])
 
-    later = []
-    for doc, _err, size in staged:
+    results, later = [], []
+    for doc, err, size in staged:
         if doc is None:
-            continue
-        if size <= INLINE_MAX_BYTES:
-            await parse_document(factory, doc.doc_id)
-            await db.refresh(doc)
+            results.append(err)
+        elif size <= INLINE_MAX_BYTES:
+            results.append(await _parse_now(db, factory, doc))
         else:
+            results.append(doc_result(doc))
             later.append(doc.doc_id)
-    return [err if doc is None else doc_result(doc) for doc, err, _size in staged], later
+    return results, later
 
 
 # --- replace / delete ------------------------------------------------------------------------
@@ -316,6 +347,14 @@ async def get_rag_doc(db: AsyncSession, rag: Rag, doc_id: str) -> Document:
     if doc is None or doc.rag_id != rag.rag_id:
         raise ApiError(404, "NOT_FOUND", "문서를 찾을 수 없어요")
     return doc
+
+
+async def _reload(db: AsyncSession, doc: Document) -> None:
+    """`doc` as its parse left it."""
+    try:
+        await db.refresh(doc)
+    except InvalidRequestError:  # deleted since the upload committed, alone or with its RAG
+        raise ApiError(404, "NOT_FOUND", "문서를 찾을 수 없어요") from None
 
 
 async def get_processed_doc(db: AsyncSession, rag: Rag, doc_id: str) -> Document:
@@ -333,6 +372,17 @@ def _swap_in(staged: Path, fmt: str) -> None:
     staged.rename(staged.parent / f"source.{fmt}")
 
 
+async def _rejected(
+    db: AsyncSession, factory: Factory, rag: Rag, filename: str, exc: ApiError
+) -> ApiError:
+    """Release the request's locks, log the rejection, and return `exc` for the caller to raise."""
+    user_id, rag_id = rag.user_id, rag.rag_id  # the rollback expires `rag`
+    await db.rollback()
+    error = {"code": exc.code, "message": exc.message}
+    await _log_rejected(factory, user_id, rag_id, filename, error)
+    return exc
+
+
 async def replace_document(
     db: AsyncSession, factory: Factory, rag: Rag, doc_id: str, upload: UploadFile
 ) -> tuple[dict, bool]:
@@ -340,19 +390,22 @@ async def replace_document(
     filename = clean_filename(upload.filename)
     fmt = detect_format(filename)
     if fmt is None:
-        raise ApiError(422, "INVALID_FILE", INVALID_TYPE)
+        exc = ApiError(422, "INVALID_FILE", INVALID_TYPE)
+        raise await _rejected(db, factory, rag, filename, exc)
     await get_rag_doc(db, rag, doc_id)  # 404 before any disk work
     # copy before the lock (up to MAX_UPLOAD_MB of I/O); a unique name keeps concurrent PUTs apart
     staged = storage.doc_dir(rag.rag_id, doc_id) / f"incoming-{new_id('')}"
     try:
         digest, size = await storage.save_upload(upload, staged, max_bytes())
     except storage.FileTooLarge:  # save_upload already removed the partial file
-        raise ApiError(413, "FILE_TOO_LARGE", too_large_message()) from None
+        exc = ApiError(413, "FILE_TOO_LARGE", too_large_message())
+        raise await _rejected(db, factory, rag, filename, exc) from None
     try:
         shipped = await lock_for_write(db, rag)
         doc = await get_processed_doc(db, rag, doc_id)
         if size > await _quota_left(db, rag, exclude=doc_id):
-            raise ApiError(413, "FILE_TOO_LARGE", quota_message())
+            exc = ApiError(413, "FILE_TOO_LARGE", quota_message())
+            raise await _rejected(db, factory, rag, filename, exc)
         doc.filename, doc.format, doc.content_hash = filename, fmt, digest
         doc.size_bytes = size
         doc.status, doc.progress, doc.error = "processing", 0, None
@@ -365,7 +418,7 @@ async def replace_document(
     if size > INLINE_MAX_BYTES:
         return {"doc_id": doc_id, "status": "processing", "progress": 0}, True
     await parse_document(factory, doc_id)
-    await db.refresh(doc)
+    await _reload(db, doc)
     body = {"doc_id": doc_id, "status": doc.status}
     return body | ({"records": doc.records} if doc.status == "ok" else {"error": doc.error}), False
 

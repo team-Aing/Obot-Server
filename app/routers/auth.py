@@ -114,6 +114,9 @@ async def github_callback(
         link_user = await db.get(User, state_row.user_id)
         if link_user is None:
             raise ApiError(400, "VALIDATION_ERROR", "유효하지 않은 state 파라미터예요")
+        # Moving to another GitHub id would free the suspended one for a new account (F-20)
+        if link_user.suspended_at is not None and link_user.github_id != github_id:
+            raise ApiError(403, "ACCOUNT_SUSPENDED", link_user.suspended_reason)
         conflict_q = await db.execute(select(User).where(User.github_id == github_id))
         conflict = conflict_q.scalars().first()
         if conflict is not None and conflict.user_id != link_user.user_id:
