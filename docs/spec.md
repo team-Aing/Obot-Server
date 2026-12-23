@@ -11,7 +11,7 @@
 
 **OBot turns a user's documents into a RAG chatbot and delivers it as a Pull Request.**
 
-1. A user signs in with GitHub or DataGSM on the OBot web app.
+1. A user signs in with GitHub on the OBot web app.
 2. They upload documents (JSON / JSONL / CSV), pick an embedding mode, and pick a target repo/branch.
 3. OBot generates the RAG setup (chunking, index, config, prompt, router code) from a fixed template and opens a PR in the user's repo.
 4. The user merges, sets 1–2 keys in `.env`, deploys — and their service now exposes `/obot/...` chat endpoints.
@@ -111,11 +111,9 @@ Core principles:
 - **Same-site deployment:** serve OBot Web and this API under the same site (e.g. `obot.example.com` + `/api` via reverse proxy) so the cookie works without `SameSite=None`.
 - **CSRF:** every state-changing request (POST/PUT/PATCH/DELETE) must carry the header `X-OBot-CSRF` matching a token returned by `GET /users/me` (double-submit). Webhook, embedding, and LLM endpoints are exempt (they use signatures/keys), and so is `POST /guide/chat` (public, changes no state).
 - **First login:** create the account, set `is_new=true`, redirect to `/welcome`. Returning users → `/`.
-- **DataGSM login (MVP):** "Continue with DataGSM" is a second sign-in method (OAuth2 `code` + `state`, same flow as GitHub). DataGSM client id/secret and endpoint URLs come from server env (`DATAGSM_CLIENT_ID`, `DATAGSM_CLIENT_SECRET`, `DATAGSM_AUTH_URL`, `DATAGSM_TOKEN_URL`, `DATAGSM_USERINFO_URL`). Exact DataGSM endpoints and profile fields: check DataGSM's docs before implementing.
-- **Account identities:** one OBot account can hold a GitHub identity, a DataGSM identity, or both.
-  - Calling a login endpoint **while signed in** links that identity to the current account instead of creating a new session.
+- **Account identities:** one OBot account holds a GitHub identity.
+  - Calling the GitHub login endpoint **while signed in** links the identity to the current account instead of creating a new session.
   - Linking an identity that already belongs to another OBot account → `409 CONFLICT`. Accounts are never auto-merged.
-  - A DataGSM-only account can sign in and use every screen, but **repo and PR steps require a linked GitHub identity**. At RAG wizard ③, `GET /github/repos` returns `github_connected: false` + `connect_url` (the GitHub login URL in link mode). After linking, the GitHub App install flow continues as usual.
 
 ### 4.3 Ownership rule
 
@@ -138,7 +136,7 @@ User 1─1 UserSettings
 
 | Entity | Key fields |
 |---|---|
-| **User** | `user_id`, `github_id?` (unique), `github_login?`, `datagsm_id?` (unique), `name`, `avatar_url`, `role` (`user`/`admin`), `is_new`, `created_at` — at least one of `github_id` / `datagsm_id` is set |
+| **User** | `user_id`, `github_id?` (unique), `github_login?`, `name`, `avatar_url`, `role` (`user`/`admin`), `is_new`, `created_at` |
 | **Rag** | `rag_id`, `user_id`, `name` (Korean allowed, unique per user), `status`, `embedding_mode`, `embedding_provider?`, `embedding_model?`, `target {repo, base_branch, head_branch, auto_router}?`, `pending_changes` (derived), `created_at`, `updated_at` |
 | **Document** | `doc_id`, `rag_id`, `name` (display), `slug` (immutable), `filename`, `format` (`json`/`jsonl`/`csv`), `records`, `fields`, `status`, `progress`, `changed` (replaced/renamed since last merged PR), `error?`, raw file storage ref |
 | **Bot** | `bot_id`, `user_id`, `rag_id`, `name`, `slug`, `doc_ids[]`, `role`, `tone`, `language`, `system_prompt`, `status`, `pr_number?`, `updated_at` |
@@ -199,13 +197,12 @@ MVP: ✅ = MVP, ⏳ = later, ❌ = not in MVP.
 ### F-01 Landing page ✅
 Static content served by the web client. Server: no work beyond auth endpoints.
 
-### F-02 Login — GitHub & DataGSM ✅
-- AC1: `GET /auth/github/login` redirects to the GitHub App's user authorization page with a random `state` stored server-side. `GET /auth/datagsm/login` does the same for DataGSM.
+### F-02 Login — GitHub ✅
+- AC1: `GET /auth/github/login` redirects to the GitHub App's user authorization page with a random `state` stored server-side.
 - AC2: Callback with invalid/missing `state` or `code` → 400, no session.
-- AC3: First login (either provider) creates a User with `is_new=true` and redirects to `/welcome`; returning user redirects to `/` and `is_new` becomes `false`.
+- AC3: First login creates a User with `is_new=true` and redirects to `/welcome`; returning user redirects to `/` and `is_new` becomes `false`.
 - AC4: Logout deletes the session (204). RAGs and bots remain.
 - AC5: Login while signed in links the identity to the current account and redirects back (`/` or the `next` URL). Identity already linked elsewhere → 409, nothing changes.
-- AC6: A DataGSM-only user gets `github_connected: false` from `GET /users/me` and `GET /github/repos`. `PUT /rags/{id}/target` and PR creation return 403 until GitHub is linked.
 
 ### F-03 Main & welcome ✅ (stats ⏳)
 - Top menu: Home · My Data (RAGs) · Bots · Settings.
@@ -311,7 +308,7 @@ See §9 for the exact file set and rules.
 
 ### F-16 Admin dashboard ✅
 - `GET /admin/stats?period=7d|30d|all` (default `30d`): users, rags, documents, bots, pull_requests created in the period, and embedding_tokens used in it. Unknown period → 400.
-- `GET /admin/recent?limit` (default 10, 1–50): newest RAGs (user, document count, mode) and bots (user, RAG name). `user` is the GitHub login, or the name for DataGSM-only accounts; a draft RAG's `name` may be `null`.
+- `GET /admin/recent?limit` (default 10, 1–50): newest RAGs (user, document count, mode) and bots (user, RAG name). `user` is the GitHub login, or the name when no login is set; a draft RAG's `name` may be `null`.
 - `GET /admin/claude-usage?period=7d|30d|all` (default `30d`): OBot's own Claude calls (slot fill, prompt drafts) in the period — requests, input/output tokens and an **estimated** cost in USD, in total, per purpose and per day (oldest first, days with no calls left out). Also the current UTC month's estimated cost and the monthly budget (`OBOT_CLAUDE_MONTHLY_BUDGET_USD`, `null` when unset). Cost = tokens × the model's list price per million tokens (USD; Sonnet 5.5 $2 in / $10 out); a model with no known price counts 0 and is listed in `unpriced_models`. The real bill and the remaining credit are only in the Anthropic Console: the admin page says so next to the numbers. Unknown period → 400.
   - Every Messages API response OBot gets back is counted from its `usage` field, so a slot-fill validation retry counts as its own request; failed HTTP attempts carry no usage and add nothing. Recording never fails the Claude call: a DB error is logged and the call goes on.
 - Non-admin → 403.
@@ -413,8 +410,6 @@ Task: **1** = Lee Geonwoo (이건우), **2** = Shin Mingi (신민기). See §14 
 | 35 | GET | `/users/me/settings` | F-18 | user | ✅ | 2 |
 | 36 | PATCH | `/users/me/settings` | F-18 | user | ✅ | 2 |
 | 37 | DELETE | `/users/me` | F-18 | user | ✅ | 2 |
-| 38 | GET | `/auth/datagsm/login` | F-02 | public | ✅ | 2 |
-| 39 | GET | `/auth/datagsm/callback` | F-02 | public | ✅ | 2 |
 | 40 | POST | `/github/webhook` | F-14 | GitHub signature | ✅ | 2 |
 | 41 | GET | `/github/app/setup` | F-06 | user | ✅ | 2 |
 | 42 | GET | `/health` | F-17 | public | ✅ | 2 |
@@ -431,17 +426,13 @@ Task: **1** = Lee Geonwoo (이건우), **2** = Shin Mingi (신민기). See §14 
 
 **`GET /auth/github/callback?code&state`** → verify `code`/`state`, create session. `302 /welcome` (new user) or `302 /` + `Set-Cookie`.
 
-**`GET /auth/datagsm/login`** → `302` to DataGSM.
-
-**`GET /auth/datagsm/callback?code&state`** → same behavior as the GitHub callback (new user → `/welcome`, returning → `/`, signed in → link identity, already linked elsewhere → 409).
-
-Both login endpoints accept an optional `next` query param (a relative path only) for the redirect after linking.
+The login endpoint accepts an optional `next` query param (a relative path only) for the redirect after linking.
 
 **`POST /auth/logout`** → `204`.
 
 **`GET /users/me`**
 ```json
-{"user_id":"u_1","github_login":"lkw-k","name":"...","avatar_url":"...","role":"user","is_new":true,"github_connected":true,"datagsm_connected":false}
+{"user_id":"u_1","github_login":"lkw-k","name":"...","avatar_url":"...","role":"user","is_new":true,"github_connected":true}
 ```
 
 **`GET /dashboard/summary`** ⏳
@@ -904,7 +895,7 @@ The generated code picks the answer LLM by which key is set.
 | Upload limit | 50 MB per file, 100 MB per user in total (decided 2026-12-12), no record-count limit for now |
 | OBot key storage | Reversible encryption (re-copy allowed) |
 | Embed key unit | One key per RAG (`obk_live_...`). The settings screen's per-account token is dropped. |
-| DataGSM login | In MVP. Second sign-in method; GitHub link required only for repo/PR steps; login-while-signed-in links identities; no auto-merge (§4.2) |
+| Login method | GitHub only; DataGSM removed |
 | Document slug | From filename |
 | Slug collisions | Unique per target repo; auto-rename before first merge, 409 after (§5.3) |
 | Rate / usage limits | Embedding and OBot LLM limits per RAG and key kind (requests/min, tokens/day, free tier) are set after testing, before release (decided 2026-12-11). Build the env-configured mechanism; no limit is enforced until values are set |
@@ -922,12 +913,11 @@ The generated code picks the answer LLM by which key is set.
 
 ### 12.0.1 Still open (ask before implementing)
 
-1. **DataGSM API details:** OAuth endpoint URLs, scopes, and which profile fields to map to `name` / `avatar_url`. Check DataGSM's docs.
-2. **PR branch default:** settings `pr_branch` (`obot/setup`) vs wizard default `obot/{romanized-name}`. Use the setting as a prefix? (Settings are not MVP; use the wizard default for now.)
+1. **PR branch default:** settings `pr_branch` (`obot/setup`) vs wizard default `obot/{romanized-name}`. Use the setting as a prefix? (Settings are not MVP; use the wizard default for now.)
 
 ### 12.1 README inconsistencies (fixed 2026-12-10)
 
-`README.md` now follows this spec: env vars (§9.3), per-document chat path `/obot/rag/{doc_slug}/chat` (§9.2), wizard order embedding → upload (F-04, F-05), GitHub App in MVP (§4.2), and DataGSM login. Keep README in step when these sections change.
+`README.md` now follows this spec: env vars (§9.3), per-document chat path `/obot/rag/{doc_slug}/chat` (§9.2), wizard order embedding → upload (F-04, F-05), GitHub App in MVP (§4.2). Keep README in step when these sections change.
 
 ---
 
@@ -967,7 +957,7 @@ Two backend developers work in parallel. Endpoint ownership follows the Notion A
 | Area | Scope |
 |---|---|
 | Foundation | Project skeleton, config/env, MySQL + SQLAlchemy + Alembic, error model (§7.1), sessions, CSRF, ownership checks, test fixtures |
-| Auth | GitHub App user login, DataGSM login, identity linking, logout, `/users/me` (#1–4, #38, #39) |
+| Auth | GitHub App user login, identity linking, logout, `/users/me` (#1–4) |
 | GitHub integration | Installations, repo/branch listing, FastAPI detection, App setup callback, webhook + PR/RAG/bot status sync (#11, #12, #40, #41, §5.2) |
 | RAG management | Name, cancel, list, detail, summary + `env_text`, document rename (#8, #9, #14, #17, #18, #20) |
 | PR status | `GET /pull-requests/{id}` (#16) |

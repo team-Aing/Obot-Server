@@ -30,9 +30,9 @@ async def test_create_stores_next_url(db: AsyncSession) -> None:
 
 @pytest.mark.anyio
 async def test_create_stores_user_id(db: AsyncSession) -> None:
-    raw = await create_state(db, "datagsm", user_id="u_abc")
+    raw = await create_state(db, "github", user_id="u_abc")
     await db.commit()
-    row = await consume_state(db, raw, "datagsm")
+    row = await consume_state(db, raw, "github")
     assert row.user_id == "u_abc"
 
 
@@ -66,7 +66,7 @@ async def test_consume_wrong_provider_is_400(db: AsyncSession) -> None:
     raw = await create_state(db, "github")
     await db.commit()
     with pytest.raises(ApiError) as exc_info:
-        await consume_state(db, raw, "datagsm")
+        await consume_state(db, raw, "wrong_provider")
     assert exc_info.value.status == 400
 
 

@@ -121,11 +121,10 @@ def _override_deps(app, fake_app: _FakeApp, fake_port: _FakePort) -> None:
 
 
 async def test_list_repos_no_github_identity(app, db, client):
-    """DataGSM-only user → github_connected: false."""
+    """User with no github_id → github_connected: false."""
     user = User(
         user_id=new_id("u_"),
         github_id=None,
-        datagsm_id="dgsm_001",
         name="Bob",
     )
     db.add(user)
@@ -433,12 +432,11 @@ async def test_app_setup_backslash_next_ignored(setup_app, db, client):
 
 
 async def test_app_setup_no_token_still_redirects(setup_app, db, client):
-    """DataGSM-only user (no GitHub token) still gets the 302 redirect."""
+    """User with no GitHub token still gets the 302 redirect."""
     app, _ = setup_app
     user = User(
         user_id=new_id("u_"),
         github_id=None,
-        datagsm_id="dgsm_002",
         name="Dave",
         github_access_token_enc=None,
     )

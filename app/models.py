@@ -48,17 +48,11 @@ def bin_str(length: int) -> String:
 
 class User(Base):
     __tablename__ = "users"
-    __table_args__ = (
-        CheckConstraint(
-            "github_id IS NOT NULL OR datagsm_id IS NOT NULL", name="ck_users_identity"
-        ),
-        TABLE_ARGS,
-    )
+    __table_args__ = TABLE_ARGS
 
     user_id: Mapped[str] = mapped_column(String(32), primary_key=True)
     github_id: Mapped[int | None] = mapped_column(BigInteger, unique=True)
     github_login: Mapped[str | None] = mapped_column(String(64))
-    datagsm_id: Mapped[str | None] = mapped_column(String(64), unique=True)
     name: Mapped[str] = mapped_column(String(255))
     avatar_url: Mapped[str | None] = mapped_column(String(512))
     role: Mapped[str] = mapped_column(String(16), default="user")  # user | admin
@@ -257,7 +251,7 @@ class OAuthState(Base):
     __table_args__ = TABLE_ARGS
 
     state_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
-    provider: Mapped[str] = mapped_column(String(16))  # "github" | "datagsm"
+    provider: Mapped[str] = mapped_column(String(16))  # "github"
     next_url: Mapped[str | None] = mapped_column(String(512))
     # Populated when state was created by an already-signed-in user (identity-link flow, AC5)
     user_id: Mapped[str | None] = mapped_column(

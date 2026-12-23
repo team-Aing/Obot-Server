@@ -160,13 +160,13 @@ async def test_recent_lists_newest_first_with_counts(db, admin_client):
     }
 
 
-async def test_recent_limit_and_datagsm_user_label(db, client):
+async def test_recent_limit_and_user_label(db, client):
     admin = await make_user(db, login="root", role="admin")
-    datagsm = User(user_id=new_id("u_"), datagsm_id="dg-1", name="신민기")
-    db.add(datagsm)
+    named_user = User(user_id=new_id("u_"), name="신민기")  # no github_login → name shown
+    db.add(named_user)
     await db.flush()
     for i in range(3):
-        await _seed(db, datagsm, age_days=i, name=f"r{i}")
+        await _seed(db, named_user, age_days=i, name=f"r{i}")
     signed = await sign_in(db, client, admin)
 
     body = (await signed.client.get("/admin/recent", params={"limit": 2})).json()

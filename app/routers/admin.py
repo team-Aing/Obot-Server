@@ -105,7 +105,6 @@ def _round[T: ClaudeTotals](total: T) -> T:
 
 
 def _user_label() -> ColumnElement[str]:
-    # DataGSM-only accounts have no GitHub login
     return func.coalesce(User.github_login, User.name)
 
 
