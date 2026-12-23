@@ -87,6 +87,7 @@ def usage_upsert(dialect: str, key_id: str, tokens: int):
 
 async def record_usage(db: AsyncSession, key: ApiKey, tokens: int) -> None:
     await db.execute(usage_upsert(db.bind.dialect.name, key.key_id, tokens))
+    key.last_used_at = utcnow()
     await db.commit()
 
 
