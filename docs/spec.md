@@ -94,7 +94,7 @@ Core principles:
 |---|---|
 | Anonymous | Landing page, login endpoints, `GET /obot/health` (generated code) |
 | `user` | Everything under their own account |
-| `admin` | `user` + `/admin/*`. Granted by server env `ADMIN_GITHUB_LOGINS` (comma-separated) on GitHub login, and dropped on the next GitHub login once the name is removed from it; no API to grant admin. |
+| `admin` | `user` + `/admin/*`. Granted by server env `ADMIN_GITHUB_LOGINS` (comma-separated) on GitHub login, and dropped on the next GitHub login once the name is removed from it; no API to grant admin. Admins act on other users' resources only through `/admin/*` (F-20). |
 | OBot key holder | `POST /embed/v1/embeddings` only (Bearer `OBOT_EMBED_KEY`) |
 
 ### 4.2 Authentication
@@ -114,10 +114,11 @@ Core principles:
 - **Account identities:** one OBot account holds a GitHub identity.
   - Calling the GitHub login endpoint **while signed in** links the identity to the current account instead of creating a new session.
   - Linking an identity that already belongs to another OBot account → `409 CONFLICT`. Accounts are never auto-merged.
+- **Suspension (F-20):** every request of a suspended user that needs a signed-in user returns `403 ACCOUNT_SUSPENDED` with the reason in `message`. Login still works and sessions stay, so the web UI can show the reason and lifting the suspension restores access at once.
 
 ### 4.3 Ownership rule
 
-Every RAG, document, bot, PR, and key belongs to exactly one user. Any access to another user's resource returns **404** (do not leak existence). Writing to a repo the GitHub App cannot write to returns **403**.
+Every RAG, document, bot, PR, and key belongs to exactly one user. Any access to another user's resource returns **404** (do not leak existence); the only exception is an admin using `/admin/*` (F-16, F-20). Writing to a repo the GitHub App cannot write to returns **403**.
 
 ---
 
@@ -130,22 +131,25 @@ User 1─* Rag 1─* Document
 User 1─* Bot  *─1 Rag        (Bot.doc_ids ⊆ Rag.documents)
 Rag  1─* PullRequest
 Rag  1─0..1 ApiKey (active) ; ApiKey 1─* UsageRecord
+User 1─* FailureLog
 User 1─* GithubInstallation
 User 1─1 UserSettings
 ```
 
 | Entity | Key fields |
 |---|---|
-| **User** | `user_id`, `github_id?` (unique), `github_login?`, `name`, `avatar_url`, `role` (`user`/`admin`), `is_new`, `created_at` |
+| **User** | `user_id`, `github_id?` (unique), `github_login?`, `name`, `avatar_url`, `role` (`user`/`admin`), `is_new`, `suspended_at?`, `suspended_reason?` (≤ 255), `created_at` |
 | **Rag** | `rag_id`, `user_id`, `name` (Korean allowed, unique per user), `status`, `embedding_mode`, `embedding_provider?`, `embedding_model?`, `target {repo, base_branch, head_branch, auto_router}?`, `pending_changes` (derived), `created_at`, `updated_at` |
 | **Document** | `doc_id`, `rag_id`, `name` (display), `slug` (immutable), `filename`, `format` (`json`/`jsonl`/`csv`), `records`, `fields`, `status`, `progress`, `changed` (replaced/renamed since last merged PR), `error?`, raw file storage ref |
 | **Bot** | `bot_id`, `user_id`, `rag_id`, `name`, `slug`, `doc_ids[]`, `role`, `tone`, `language`, `system_prompt`, `status`, `pr_number?`, `updated_at` |
 | **PullRequest** | `pr_id`, `rag_id`, `type` (`create`/`update`/`bot`), `bot_id?`, `status`, `number?`, `url?`, `branch`, `progress {step, done, total}`, `files[]`, `mergeable?`, `error?` |
-| **ApiKey** | `key_id`, `rag_id`, `env_name` (`OBOT_EMBED_KEY`), `prefix`, encrypted key value, `created_at`, `revoked_at?` |
+| **ApiKey** | `key_id`, `rag_id`, `env_name` (`OBOT_EMBED_KEY`), `prefix`, encrypted key value, `created_at`, `last_used_at?`, `revoked_at?` |
 | **UsageRecord** | `key_id`, date, `requests`, `tokens` |
 | **ClaudeUsage** | date, `model`, `purpose` (`fill`/`prompt_draft`), `requests`, `input_tokens`, `output_tokens` — OBot's own Claude spend; token counts only, never prompt or response text |
 | **GithubInstallation** | `installation_id`, `user_id`, `account`, `repo_count` |
 | **UserSettings** | `default_embedding`, `default_llm`, `pr_branch`, `theme` |
+| **FailureLog** | `failure_id`, `user_id` (deleted with the user), `rag_id?` (set to null when the RAG goes), `kind` (`upload`/`embedding`/`pull_request`), `target` (file or RAG name), `code`, `message`, `created_at` (F-20) |
+| **AdminAction** | `action_id`, `admin_id?`, `admin_login`, `action` (`suspend`/`unsuspend`/`revoke_key`/`delete_bot`/`delete_rag`), `target_type`, `target_id`, `target_label`, `reason?`, `created_at`. Outlives its target and its admin: names are copied, the target has no foreign key (F-20) |
 
 ### 5.2 State machines
 
@@ -313,6 +317,26 @@ See §9 for the exact file set and rules.
   - Every Messages API response OBot gets back is counted from its `usage` field, so a slot-fill validation retry counts as its own request; failed HTTP attempts carry no usage and add nothing. Recording never fails the Claude call: a DB error is logged and the call goes on.
 - Non-admin → 403.
 
+### F-20 Admin management ✅ (decided 2026-12-23)
+Admin only, non-admin → 403. The F-16 dashboard stays as it is; these are added next to it.
+
+- **Users:** list and search by GitHub login or name, with bot and RAG counts. An admin suspends a user with a required reason (1–255 characters) and can lift it.
+  - While suspended: every signed-in request → `403 ACCOUNT_SUSPENDED` (§4.2), and the user's OBot embed and LLM keys → 401. Nothing is deleted or revoked, so lifting it restores the same keys, bots and RAGs unchanged.
+  - A bot that uses only the user's own keys keeps running: it never calls OBot.
+  - An admin account cannot be suspended → 409.
+- **Keys:** list and search every OBot key by prefix, user or RAG name, with its last use. Only the prefix is ever returned. Force revoke needs a reason, takes effect at once and cannot be undone; the user can issue a new key (F-10). Already revoked → 409.
+- **Bots and RAGs:** list, search, delete. Deleting a user's last bot of a RAG deletes the RAG too (F-13); deleting a RAG deletes its bots, documents, keys and stored files, also when it was shipped. While a PR job is building from the RAG → 409. Code already merged into the user's repo stays there.
+- **Failure log:** rejected uploads and parse errors (`upload`), embedding server failures during a PR job (`embedding`), and every other PR job failure (`pull_request`).
+  - Stores only the error `code` and the message the user saw: never a key, a token, document content or internal error text.
+  - Writing it never changes the outcome of the request or job that failed. Rows are deleted after 90 days.
+  - Failures from before this feature are not back-filled.
+- **Admin action log:** every suspend, unsuspend, revoke and delete is recorded in the same transaction as the action. Never edited or deleted. No screen yet (later).
+- **Existing services keep working (release condition).** Short downtime of the embedding and LLM APIs is acceptable while this is built, but once it ships everything that existed before must work without the user doing anything:
+  - Every key active before the change is still active and accepted, with the same value. Migrations only add nullable columns and new tables; they never update or delete rows of `api_keys`, `users`, `rags`, `bots` or `documents`.
+  - `OBOT_KEY_ENCRYPTION_KEY` and the vectors behind `obot-embed` (F-15) do not change.
+  - Requests of users who are not suspended behave exactly as before. A failure to store `last_used_at` never fails a model API call that would have succeeded.
+- ⏳ Later: action log screen, PR list with retry, server status, service settings (upload size, bots per user, pause sign-ups), notice banner, inbox, funnel and test-account filters.
+
 ### F-17 Deployment ✅
 - Single server (SV), Docker. Web API + embedding server on the same host.
 - All production secrets via server `.env` only. Never committed.
@@ -353,6 +377,7 @@ Decided 2026-12-22. The web client's help window ("OBot 도우미") asks how to 
 | 400 | `BOT_INVALID` | A bot the PR would ship has an invalid slug or no documents; the body lists `bots: [{bot_id, name}]` |
 | 401 | `UNAUTHORIZED` | No/invalid session or embed key |
 | 403 | `FORBIDDEN` | Not admin, no repo write permission |
+| 403 | `ACCOUNT_SUSPENDED` | The signed-in user is suspended; `message` holds the reason (F-20) |
 | 404 | `NOT_FOUND` | Missing or not owned |
 | 405 | `METHOD_NOT_ALLOWED` | Wrong HTTP method on a known path |
 | 409 | `CONFLICT` / `BRANCH_EXISTS` / `SLUG_CONFLICT` | PR in progress, duplicate name (two requests at once), branch exists, slug taken in target repo, repo already targeted by another RAG, non-draft cancel |
@@ -417,6 +442,15 @@ Task: **1** = Lee Geonwoo (이건우), **2** = Shin Mingi (신민기). See §14 
 | 44 | POST | `/llm/v1/chat/completions` | F-15a | llm key | ✅ | 1 |
 | 45 | GET | `/admin/claude-usage` | F-16 | admin | ✅ | 1 |
 | 46 | POST | `/guide/chat` | F-19 | public | ✅ | 1 |
+| 47 | GET | `/admin/users` | F-20 | admin | ✅ | 1 |
+| 48 | POST | `/admin/users/{user_id}/suspend` | F-20 | admin | ✅ | 1 |
+| 49 | POST | `/admin/users/{user_id}/unsuspend` | F-20 | admin | ✅ | 1 |
+| 50 | GET | `/admin/contents` | F-20 | admin | ✅ | 1 |
+| 51 | DELETE | `/admin/bots/{bot_id}` | F-20 | admin | ✅ | 1 |
+| 52 | DELETE | `/admin/rags/{rag_id}` | F-20 | admin | ✅ | 1 |
+| 53 | GET | `/admin/keys` | F-20 | admin | ✅ | 1 |
+| 54 | POST | `/admin/keys/{key_id}/revoke` | F-20 | admin | ✅ | 1 |
+| 55 | GET | `/admin/failures` | F-20 | admin | ✅ | 1 |
 
 ### 7.3 Endpoint details
 
@@ -637,6 +671,39 @@ A duplicate name gets a free suffix; the response has the name that was saved (F
 ```json
 {"rags":[{"name":"상품 안내","user":"lkw-k","document_count":3,"embedding_mode":"obot","created_at":"..."}],
  "bots":[{"name":"쇼핑 도우미","user":"lkw-k","rag_name":"상품 안내","created_at":"..."}]}
+```
+
+**Admin lists (F-20):** all take `?q` (search, optional), `?limit` (default 50, 1–100) and `?offset` (default 0), newest first, and return `{"items": [...], "total": n}` where `total` counts every match. `user` is the GitHub login, or the name when no login is set. An unknown filter value → 400.
+
+**`GET /admin/users?status=all|active|suspended`**
+```json
+{"items":[{"user_id":"u_1a2b","login":"lkw-k","name":"이건우","avatar_url":null,"role":"user","bot_count":2,"rag_count":1,
+  "created_at":"...","suspended_at":null,"suspended_reason":null}],"total":1}
+```
+
+**`POST /admin/users/{user_id}/suspend`** `{"reason":"..."}` → `204`. Suspending an already suspended user → 409. **`POST /admin/users/{user_id}/unsuspend`** → `204`; not suspended → 409.
+
+**`GET /admin/contents?type=all|bot|rag`**
+```json
+{"items":[{"type":"bot","id":"bot_1a2b","name":"쇼핑 도우미","user":"lkw-k","rag_name":"상품 안내","document_count":3,"bot_count":1,
+  "status":"merged","deletes_data":true,"created_at":"..."}],"total":1}
+```
+`document_count` and `bot_count` are those of the RAG. `deletes_data` is `true` for a bot that is the last one of its RAG. A draft RAG's `name` may be `null`.
+
+**`DELETE /admin/bots/{bot_id}`**, **`DELETE /admin/rags/{rag_id}`** → `204`.
+
+**`GET /admin/keys?kind=all|embed|llm`**
+```json
+{"items":[{"key_id":"key_1a2b","prefix":"obk_live_ab12","kind":"embed","user":"lkw-k","rag_name":"상품 안내",
+  "created_at":"...","last_used_at":null,"revoked_at":null}],"total":1}
+```
+
+**`POST /admin/keys/{key_id}/revoke`** `{"reason":"..."}` → `204`.
+
+**`GET /admin/failures?kind=all|upload|embedding|pull_request`**
+```json
+{"items":[{"failure_id":"fail_1a2b","kind":"upload","user":"lkw-k","target":"notes.json","code":"INVALID_FILE",
+  "message":"JSON 형식이 올바르지 않아요","created_at":"..."}],"total":1}
 ```
 
 #### Embedding
@@ -865,6 +932,7 @@ The generated code picks the answer LLM by which key is set.
 - `user` embedding mode: the API must reject any key field.
 - GitHub App installation tokens: short-lived, never persisted beyond expiry.
 - Ownership checks on every resource (404 for non-owned).
+- Admin management (F-20): the role is checked on the server for every `/admin/*` request, state changes need the CSRF header, and each action is logged. Key values and document content are never returned to an admin.
 - Uploaded files: enforce size limit before full read; parse with safe parsers only; never execute content.
 - OAuth `state` verification; session cookies HttpOnly + Secure + SameSite.
 - Rate-limit the embedding and OBot LLM APIs per RAG, not per key, so rotation does not reset them (429). Values are set before release; not enforced until then (§12.0).
@@ -909,6 +977,7 @@ The generated code picks the answer LLM by which key is set.
 | OBot LLM key | Separate from the embed key, issued on request, so a RAG can use OBot embedding, the OBot LLM, or both (decided 2026-12-15, F-10) |
 | Before release | The school gemma server runs with a refusal-reducing control vector for other work; OBot must use a gemma instance without it before release (decided 2026-12-15) |
 | Template runtime | Index loads when `obot_rag.router` is imported (`obot` mode manifest/checksum mismatch = boot error); `user` mode embeds in a background thread and chat returns 503 "obot index is warming up" until ready; bot aggregate = one in-memory SQLite table per document; manifest `content_hash` = SHA-256 of `chunks.jsonl`; chat `message` and each history `content` ≤ 1000 chars; generated Text-to-SQL uses a SQL function allowlist + nesting cap |
+| Admin suspension | Suspending also stops the user's OBot keys, without revoking them; the user sees the reason; failure log kept 90 days (decided 2026-12-23, F-20) |
 | Work split | Task 1 = Lee Geonwoo, Task 2 = Shin Mingi (§14) |
 
 ### 12.0.1 Still open (ask before implementing)
@@ -930,7 +999,7 @@ The generated code picks the answer LLM by which key is set.
 5. **Templates** — `templates/obot_rag/fixed/` code + `fill/` skeletons + slot schemas (§8.1–8.2). Test that rendering with default slot values produces a working chatbot.
 6. **Generation & PR** — Claude fill (§8.3), pipeline (§8.4), PR job + polling (F-07, F-14), webhooks for status sync.
 7. **Bots** — F-11 → F-13, bot PRs.
-8. **Admin & deploy** — F-16, F-17.
+8. **Admin & deploy** — F-16, F-17, F-20.
 9. Later — ⏳ and ❌ items.
 
 ---
@@ -950,7 +1019,7 @@ Two backend developers work in parallel. Endpoint ownership follows the Notion A
 | OBot models | Embedding server `POST /embed/v1/embeddings` with Qwen3-Embedding-4B (`obot-embed`), OBot LLM proxy for gemma-4-26b-a4b-it, per-key usage + rate limits (#33, F-15) |
 | Keys | Key issue, encryption, verify, rotate (#23) |
 | Bots (AI side) | Prompt draft with Claude, bot edit (#25, #29) |
-| Admin | Stats and recent lists (#31, #32) |
+| Admin | Stats and recent lists (#31, #32), admin management endpoints (#47–55) and the calls that write the failure log (F-20) |
 
 ### Task 2 — Shin Mingi (신민기): platform, auth, GitHub, management APIs
 
@@ -963,6 +1032,7 @@ Two backend developers work in parallel. Endpoint ownership follows the Notion A
 | PR status | `GET /pull-requests/{id}` (#16) |
 | Keys (read) | Key copy, usage (#22, #24) |
 | Bots (CRUD) | Save, list, detail, delete (#26–28, #30) |
+| Admin (DB side) | F-20 tables and migration, suspension checks in session and key auth, `last_used_at`, log clean-up, and the functions that change data (`app/moderation.py`) |
 | Later | Dashboard, settings, account deletion (#5, #34–37) |
 | Deploy | Dockerfile, compose (API + web + MySQL + proxy), auto deploy, server `.env` (F-17) |
 
@@ -978,6 +1048,7 @@ Two backend developers work in parallel. Endpoint ownership follows the Notion A
 | `env_text` builder rules (§9.3) | Task 1 → Task 2 | Summary endpoint |
 | `GitHubPort` (`app/github_port.py`): `get_repo`, `branch_exists`, `find_fastapi_app`, `list_dir`; contract in its docstring | Task 2 implements → Task 1 uses | `PUT /rags/{id}/target`, PR job |
 | `app.slugs.slugify` (RR romanization) and `keys.lock_rag` | Task 1 → Task 2 | `PATCH /rags/{id}` `suggested_branch` must use `slugify`; every write to a RAG's documents/bots/target/keys takes `lock_rag` first |
+| `app/moderation.py` (F-20): `suspend_user(db, admin, user_id, reason)`, `unsuspend_user(db, admin, user_id)`, `revoke_key(db, admin, key_id, reason)`, `admin_delete_bot(db, admin, bot_id)`, `admin_delete_rag(db, admin, rag_id)` — each commits the change and its `AdminAction` together; `log_failure(factory, user_id, kind, target, code, message, rag_id=None)` — own session, never raises | Task 2 → Task 1 | `/admin/*` management endpoints, upload and PR job failure paths. **Merge first** |
 
 ### Order
 
