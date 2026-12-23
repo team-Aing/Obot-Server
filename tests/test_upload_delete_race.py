@@ -6,7 +6,7 @@ import secrets
 
 import httpx
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.db import get_session, make_engine
@@ -138,6 +138,33 @@ async def test_rag_deleted_right_after_the_upload_commits(
     res = await (_put(c, rag_id, doc_id) if replace else _post(c, rag_id))
     assert (res.status_code, res.json()["error"]["code"]) == (404, "NOT_FOUND")
     assert _files(pipeline_env) == []
+
+
+async def test_other_files_go_on_when_one_document_is_deleted(
+    db, user_client, sessionmaker, pipeline_env, monkeypatch
+):
+    rag_id = (await make_rag(db, user_client.user)).rag_id
+    parse = service.parse_document
+    monkeypatch.setattr(service, "INLINE_MAX_BYTES", len(CSV))
+
+    async def parse_then_delete(factory, doc_id):
+        await parse(factory, doc_id)
+        async with sessionmaker() as other:
+            name = await other.scalar(select(Document.filename).where(Document.doc_id == doc_id))
+            if name == "a.csv":
+                await other.execute(delete(Document).where(Document.doc_id == doc_id))
+                await other.commit()
+
+    monkeypatch.setattr(service, "parse_document", parse_then_delete)
+    files = [("files", (n, d)) for n, d in (("a.csv", CSV), ("b.csv", CSV), ("big.csv", CSV * 2))]
+    res = await user_client.client.post(f"/rags/{rag_id}/documents", files=files)
+    assert res.status_code == 200
+    docs = res.json()["documents"]
+    assert [d["status"] for d in docs] == ["error", "ok", "processing"]
+    assert docs[0]["error"]["code"] == "NOT_FOUND"
+    async with sessionmaker() as fresh:
+        rows = await fresh.execute(select(Document.filename, Document.status))
+        assert set(map(tuple, rows)) == {("b.csv", "ok"), ("big.csv", "ok")}
 
 
 @pytest.mark.skipif(not MYSQL_URL, reason="needs OBOT_TEST_MYSQL_URL (CI MySQL)")
