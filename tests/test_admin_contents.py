@@ -5,7 +5,6 @@ from datetime import datetime, timedelta
 import pytest
 
 from app import moderation
-from app.errors import ApiError
 from app.models import Bot, Document, Rag, User, new_id
 from tests.conftest import make_user
 
@@ -60,12 +59,12 @@ def _ids(body: dict) -> list[str]:
 
 
 @pytest.fixture
-def moderation_calls(monkeypatch) -> list[tuple]:
+def moderation_calls(monkeypatch) -> list[str]:
     calls = []
 
     def recorder(name):
-        async def record(_db, admin, target_id):
-            calls.append((name, admin.user_id, target_id))
+        async def record(*_args):
+            calls.append(name)
 
         return record
 
@@ -99,25 +98,6 @@ async def test_delete_needs_csrf(admin_client, moderation_calls, path, _name, to
     res = await admin_client.client.delete(path, headers=headers)
     assert res.status_code == 403
     assert moderation_calls == []
-
-
-@pytest.mark.parametrize(("path", "name"), DELETES)
-async def test_delete_calls_moderation(admin_client, moderation_calls, path, name):
-    res = await admin_client.client.delete(path)
-    assert res.status_code == 204
-    assert res.content == b""
-    assert moderation_calls == [(name, admin_client.user.user_id, path.rsplit("/", 1)[1])]
-
-
-@pytest.mark.parametrize(("path", "name"), DELETES)
-async def test_delete_passes_moderation_errors_on(admin_client, monkeypatch, path, name):
-    async def refuse(*_args):
-        raise ApiError(409, "CONFLICT", "PR을 만드는 중이에요")
-
-    monkeypatch.setattr(moderation, name, refuse)
-    res = await admin_client.client.delete(path)
-    assert res.status_code == 409
-    assert res.json() == {"error": {"code": "CONFLICT", "message": "PR을 만드는 중이에요"}}
 
 
 async def test_items_have_exactly_the_spec_fields(db, admin_client):

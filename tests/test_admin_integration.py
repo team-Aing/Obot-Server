@@ -56,7 +56,7 @@ async def test_suspend_blocks_and_unsuspend_restores_the_same_keys(
     uid = owner.user.user_id
     admin = admin_client.client
 
-    res = await admin.post(f"/admin/users/{uid}/suspend", json={"reason": "스팸 발송"})
+    res = await admin.post(f"/admin/users/{uid}/suspend", json={"reason": "  스팸 발송 \n"})
     assert res.status_code == 204
     res = await owner.client.get("/users/me")
     assert res.status_code == 403
@@ -93,7 +93,8 @@ async def test_revoke_stops_only_that_key_and_the_user_can_issue_a_new_one(
     await db.commit()
     path = f"/admin/keys/{key_id}/revoke"
 
-    assert (await admin_client.client.post(path, json={"reason": "유출"})).status_code == 204
+    res = await admin_client.client.post(path, json={"reason": "  유출 \n"})
+    assert res.status_code == 204
     assert not await _works(sessionmaker, embed_raw, "embed")
     assert await _works(sessionmaker, llm_raw, "llm")
     assert (await admin_client.client.post(path, json={"reason": "유출"})).status_code == 409
@@ -104,26 +105,52 @@ async def test_revoke_stops_only_that_key_and_the_user_can_issue_a_new_one(
     assert await _actions(sessionmaker) == [("root", "revoke_key", "key", key_id, prefix, "유출")]
 
 
-async def test_deleting_the_last_bot_takes_the_rag_and_its_files(
+async def test_deleting_the_last_bot_needs_with_data_and_takes_the_rag(
     db, sessionmaker, admin_client, rag
 ):
     rag_id = rag.rag_id
     await add_doc(db, rag, "a")
     first, last = await _bot(db, rag, "one"), await _bot(db, rag, "two")
     folder = storage.doc_dir(rag_id, "x").parent
+    c = admin_client.client
 
-    async def rag_exists() -> bool:
+    async def exists(model, id_) -> bool:
         async with sessionmaker() as fresh:
-            return await fresh.get(Rag, rag_id) is not None
+            return await fresh.get(model, id_) is not None
 
-    assert (await admin_client.client.delete(f"/admin/bots/{first}")).status_code == 204
-    assert await rag_exists() and folder.exists()
-    assert (await admin_client.client.delete(f"/admin/bots/{last}")).status_code == 204
-    assert not await rag_exists() and not folder.exists()
-    assert {a[1:5] for a in await _actions(sessionmaker)} == {
-        ("delete_bot", "bot", first, "one"),
-        ("delete_bot", "bot", last, "two"),
-    }
+    assert (await c.delete(f"/admin/bots/{first}")).status_code == 204
+    assert await exists(Rag, rag_id) and folder.exists()
+    only_first = [("root", "delete_bot", "bot", first, "one", None)]
+    assert await _actions(sessionmaker) == only_first
+
+    # a page loaded before the first delete still shows deletes_data=false for this one
+    res = await c.delete(f"/admin/bots/{last}")
+    assert (res.status_code, res.json()["error"]["code"]) == (409, "CONFLICT")
+    assert await exists(Rag, rag_id) and await exists(Bot, last) and folder.exists()
+    assert await _actions(sessionmaker) == only_first
+
+    assert (await c.delete(f"/admin/bots/{last}?with_data=true")).status_code == 204
+    assert not await exists(Rag, rag_id) and not folder.exists()
+    assert sorted(await _actions(sessionmaker)) == sorted(
+        [
+            *only_first,
+            ("root", "delete_bot", "bot", last, "two", None),
+            ("root", "delete_rag", "rag", rag_id, "상품 안내", None),
+        ]
+    )
+
+
+async def test_with_data_on_a_bot_that_is_not_the_last_keeps_the_rag(
+    db, sessionmaker, admin_client, rag
+):
+    await add_doc(db, rag, "a")
+    first, other = await _bot(db, rag, "one"), await _bot(db, rag, "two")
+    res = await admin_client.client.delete(f"/admin/bots/{first}?with_data=true")
+    assert res.status_code == 204
+    async with sessionmaker() as fresh:
+        assert await fresh.get(Rag, rag.rag_id) and await fresh.get(Bot, other)
+    assert storage.doc_dir(rag.rag_id, "x").parent.exists()
+    assert await _actions(sessionmaker) == [("root", "delete_bot", "bot", first, "one", None)]
 
 
 async def test_shipped_rag_with_bots_can_be_deleted_but_not_during_a_pr_job(
@@ -135,7 +162,7 @@ async def test_shipped_rag_with_bots_can_be_deleted_but_not_during_a_pr_job(
     )
     db.add(pr)
     await db.commit()
-    for path in (f"/admin/rags/{rag_id}", f"/admin/bots/{bot_id}"):
+    for path in (f"/admin/rags/{rag_id}", f"/admin/bots/{bot_id}?with_data=true"):
         assert (await admin_client.client.delete(path)).status_code == 409
     assert await _actions(sessionmaker) == []
 
@@ -159,7 +186,7 @@ async def test_shipped_rag_with_bots_can_be_deleted_but_not_during_a_pr_job(
 )
 async def test_missing_target_is_404(sessionmaker, admin_client, method, path):
     res = await admin_client.client.request(method, path, json={"reason": "x"})
-    assert res.status_code == 404
+    assert (res.status_code, res.json()["error"]["code"]) == (404, "NOT_FOUND")
     assert await _actions(sessionmaker) == []
 
 
