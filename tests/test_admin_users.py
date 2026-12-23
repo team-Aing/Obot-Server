@@ -114,6 +114,7 @@ async def test_list_returns_exactly_the_spec_fields(db, admin_client):
                 "created_at": "2026-01-01T00:00:00Z",
                 "suspended_at": "2026-01-01T00:00:00Z",
                 "suspended_reason": "스팸",
+                "github_url": "https://github.com/lkw-k",
             }
         ],
         "total": 1,
@@ -125,7 +126,7 @@ async def test_null_login_is_listed_and_found_by_name(db, admin_client):
     assert await _list(admin_client) == ([admin_client.user.user_id, "u_1"], 2)
     res = await admin_client.client.get("/admin/users", params={"q": "민기"})
     [item] = res.json()["items"]
-    assert (item["user_id"], item["login"]) == ("u_1", None)
+    assert (item["user_id"], item["login"], item["github_url"]) == ("u_1", None, None)
 
 
 @pytest.mark.parametrize(

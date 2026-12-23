@@ -3,7 +3,7 @@
 from typing import Annotated, Literal
 
 from fastapi import Depends, Query, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, computed_field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,6 +35,11 @@ class AdminUser(BaseModel):
     created_at: UtcDatetime
     suspended_at: UtcDatetime | None
     suspended_reason: str | None
+
+    @computed_field
+    @property
+    def github_url(self) -> str | None:
+        return f"https://github.com/{self.login}" if self.login else None
 
 
 class AdminUsersRes(BaseModel):
