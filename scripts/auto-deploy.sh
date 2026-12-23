@@ -9,7 +9,7 @@
 #   sudo cp obot-server-deploy.service obot-server-deploy.timer /etc/systemd/system/
 #   sudo systemctl daemon-reload && sudo systemctl enable --now obot-server-deploy.timer
 # Logs: sudo journalctl -u obot-server-deploy   Off: sudo systemctl disable --now obot-server-deploy.timer
-# A commit that failed is not retried; to retry it: bash scripts/auto-deploy.sh --force
+# A commit that failed, or whose deploy was cut off (reboot), is not retried; to retry it: bash scripts/auto-deploy.sh --force
 set -euo pipefail
 
 REPO=team-Aing/Obot-Server
@@ -85,8 +85,8 @@ main() {  # the whole body is read before `git merge` can rewrite this file
         give_up "$before" "$sha"  # also restores docker-compose.yml and the nginx template
         docker tag obot-server:rollback-auto obot-server:latest
         # --no-deps: the old image does not know the new migration, so its migrate step would fail
-        docker compose up -d --no-deps api web
-        docker compose up -d --no-deps --force-recreate proxy
+        docker compose up -d --no-deps api web || true  # still restore the proxy below
+        docker compose up -d --no-deps --force-recreate proxy || true
         if healthy; then echo "${before:0:7}: running again"; else echo "${before:0:7}: still unhealthy"; fi
         exit 1
     fi
