@@ -122,6 +122,7 @@ flowchart LR
 
 ```python
 from obot_rag.router import router as obot_router
+
 app.include_router(obot_router)
 ```
 
