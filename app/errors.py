@@ -48,7 +48,7 @@ _HTTP_CODES = {
     401: "UNAUTHORIZED",
     403: "FORBIDDEN",
     404: "NOT_FOUND",
-    405: "VALIDATION_ERROR",
+    405: "METHOD_NOT_ALLOWED",
     413: "FILE_TOO_LARGE",
     429: "RATE_LIMITED",
 }
@@ -68,7 +68,7 @@ def install_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(StarletteHTTPException)
     async def _http(_: Request, exc: StarletteHTTPException) -> JSONResponse:
-        code = _HTTP_CODES.get(exc.status_code, "VALIDATION_ERROR")
+        code = _HTTP_CODES.get(exc.status_code, f"HTTP_{exc.status_code}")
         return error_response(exc.status_code, code, str(exc.detail))
 
     @app.exception_handler(Exception)

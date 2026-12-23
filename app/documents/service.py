@@ -284,7 +284,8 @@ async def add_documents(
     staged: list[Staged] = []
     try:
         for i, upload in enumerate(uploads):
-            name = names[i] if names and i < len(names) and names[i].strip() else None
+            raw = names[i] if names and i < len(names) else ""
+            name = raw.strip() or None
             staged.append(await _stage(rag, upload, name))
         kept = [(doc, size) for doc, _, size in staged if doc is not None]
         over = await _create_rows(db, rag, [d for d, _ in kept], [s for _, s in kept])

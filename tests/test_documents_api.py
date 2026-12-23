@@ -66,6 +66,18 @@ async def test_upload_small_ok(user_client, rag):
     }
 
 
+async def test_upload_name_whitespace_stripped(user_client, rag):
+    res = await _post(user_client.client, rag.rag_id, [("products.csv", CSV)], ["  상품 목록  "])
+    assert res.status_code == 200, res.text
+    assert res.json()["documents"][0]["name"] == "상품 목록"
+
+
+async def test_upload_whitespace_only_name_falls_back_to_filename(user_client, rag):
+    res = await _post(user_client.client, rag.rag_id, [("products.csv", CSV)], ["   "])
+    assert res.status_code == 200, res.text
+    assert res.json()["documents"][0]["name"] == "products.csv"
+
+
 async def test_upload_mixed_partial_200(user_client, rag):
     res = await _post(user_client.client, rag.rag_id, [("a.csv", CSV), ("notes.txt", b"hi")])
     ok, bad = res.json()["documents"]

@@ -128,6 +128,12 @@ async def test_unknown_route_uses_error_body(client):
     assert res.json()["error"]["code"] == "NOT_FOUND"
 
 
+async def test_wrong_method_uses_error_body(client):
+    res = await client.get("/auth/logout")  # logout is POST-only
+    assert res.status_code == 405
+    assert res.json()["error"]["code"] == "METHOD_NOT_ALLOWED"
+
+
 async def test_owned_rag_and_bot_are_404_for_other_users(db):
     from app.auth import get_owned_bot, get_owned_rag
     from app.models import Bot, Rag, new_id
