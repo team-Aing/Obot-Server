@@ -19,6 +19,8 @@ pull_main() {  # never fast-forward some other branch that happens to be checked
 
 main() {  # the whole body is read before `git pull` can rewrite this file
     cd "$(dirname "$0")/.."
+    exec 9>../.auto-deploy-web.lock  # shared with both auto deploys; wait for a running one
+    flock 9
     export OBOT_CLIENT_DIR="${OBOT_CLIENT_DIR:-../Obot-client}"
     for f in .env db.env; do
         [ -f "$f" ] || { echo "deploy: $f is missing (copy $f.example and fill it in)"; exit 1; }

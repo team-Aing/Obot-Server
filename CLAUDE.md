@@ -28,7 +28,7 @@ Do not read the whole spec. List the headings (`grep -n "^##" docs/spec.md`) and
 | Build order | §13 |
 | **Task 1 / Task 2 split, handoffs** | §14 |
 | Branch (one per feature) / commit / sync / push / PR / merge | §15 |
-| CI (implemented), CD (decided design: auto-deploy, one GPU server, self-hosted runner, `GET /health`) | §16 |
+| CI (implemented), CD (server-side timer deploys `main` after CI passes) | §16 |
 
 ## Core rules
 
