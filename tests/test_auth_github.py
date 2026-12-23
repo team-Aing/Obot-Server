@@ -1,5 +1,7 @@
 """Tests for GitHub OAuth login/callback, POST /auth/logout, GET /users/me (spec §4.2, F-02)."""
 
+from urllib.parse import parse_qs, urlsplit
+
 import httpx
 import pytest
 from sqlalchemy import select
@@ -275,6 +277,52 @@ async def test_suspended_user_can_log_in_with_same_identity(gh_client, db: Async
     me = await gh_client.get("/users/me")
     assert me.status_code == 403
     assert me.json()["error"] == {"code": "ACCOUNT_SUSPENDED", "message": "spam"}
+
+
+@pytest.mark.parametrize("own", [False, True])
+async def test_login_from_a_suspended_session_follows_the_github_account(
+    gh_client, db: AsyncSession, own
+):
+    """F-20: the chosen GitHub account decides, not the suspended session left in the browser."""
+    user = await make_user(db)
+    if own:
+        user.github_id = 12345
+    old_id = user.github_id
+    user.suspended_at, user.suspended_reason = utcnow(), "spam"
+    gh_client.base_url = "https://test"  # the login cookie is Secure
+    await sign_in(db, gh_client, user)
+
+    r = await gh_client.get("/auth/github/login", follow_redirects=False)
+    query = parse_qs(urlsplit(r.headers["location"]).query)
+    assert query["prompt"] == ["select_account"]
+    state = query["state"][0]
+    gh_client.cookies.clear()  # the browser replaces the old cookie; httpx would keep both
+    r = await gh_client.get(f"/auth/github/callback?code=abc&state={state}", follow_redirects=False)
+    assert r.status_code == 302
+
+    me = await gh_client.get("/users/me")
+    if own:
+        assert me.json()["error"] == {"code": "ACCOUNT_SUSPENDED", "message": "spam"}
+    else:
+        assert me.status_code == 200
+        assert me.json()["user_id"] != user.user_id
+    await db.refresh(user)
+    assert user.github_id == old_id
+    assert user.suspended_at is not None
+
+
+async def test_login_while_signed_in_still_links(gh_client, db: AsyncSession):
+    """F-02: only a suspended session starts a plain login."""
+    user = await make_user(db)
+    gh_client.base_url = "https://test"  # the login cookie is Secure
+    await sign_in(db, gh_client, user)
+    r = await gh_client.get("/auth/github/login", follow_redirects=False)
+    query = parse_qs(urlsplit(r.headers["location"]).query)
+    assert "prompt" not in query
+    url = f"/auth/github/callback?code=abc&state={query['state'][0]}"
+    assert (await gh_client.get(url, follow_redirects=False)).status_code == 302
+    await db.refresh(user)
+    assert user.github_id == 12345
 
 
 # ── Logout ─────────────────────────────────────────────────────────────────────
