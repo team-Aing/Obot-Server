@@ -104,7 +104,7 @@ def _round[T: ClaudeTotals](total: T) -> T:
     return total
 
 
-def _user_label() -> ColumnElement[str]:
+def user_label() -> ColumnElement[str]:
     return func.coalesce(User.github_login, User.name)
 
 
@@ -146,13 +146,13 @@ async def recent(
         select(func.count()).where(Document.rag_id == Rag.rag_id).correlate(Rag).scalar_subquery()
     )
     rag_rows = await db.execute(
-        select(Rag.name, _user_label(), doc_count, Rag.embedding_mode, Rag.created_at)
+        select(Rag.name, user_label(), doc_count, Rag.embedding_mode, Rag.created_at)
         .join(User, User.user_id == Rag.user_id)
         .order_by(Rag.created_at.desc(), Rag.rag_id)
         .limit(limit)
     )
     bot_rows = await db.execute(
-        select(Bot.name, _user_label(), Rag.name, Bot.created_at)
+        select(Bot.name, user_label(), Rag.name, Bot.created_at)
         .join(User, User.user_id == Bot.user_id)
         .join(Rag, Rag.rag_id == Bot.rag_id)
         .order_by(Bot.created_at.desc(), Bot.bot_id)

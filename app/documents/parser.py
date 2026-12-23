@@ -22,12 +22,14 @@ Progress = Callable[[int], None] | None
 
 
 class ParseError(Exception):
-    """The file cannot produce records; `message` is shown to the user (Korean)."""
+    """The file cannot produce records; `message` is shown to the user (Korean). `log_message`
+    replaces it in the failure log admins read (F-20) when `message` quotes the file."""
 
-    def __init__(self, message: str, code: str = "INVALID_FILE"):
+    def __init__(self, message: str, code: str = "INVALID_FILE", log_message: str | None = None):
         super().__init__(message)
         self.code = code
         self.message = message
+        self.log_message = log_message or message
 
 
 def detect_format(filename: str) -> str | None:
@@ -58,7 +60,10 @@ def _reject_duplicates(names: list[str], what: str) -> None:
         return
     twice = [f"‘{n[:50]}’" for n, count in Counter(names).items() if count > 1]
     shown = ", ".join(twice[:5]) + (f" 외 {len(twice) - 5}개" if len(twice) > 5 else "")
-    raise ParseError(f"{what} 이름이 겹쳐요: {shown}. 이름을 서로 다르게 바꿔서 다시 올려 주세요")
+    raise ParseError(
+        f"{what} 이름이 겹쳐요: {shown}. 이름을 서로 다르게 바꿔서 다시 올려 주세요",
+        log_message=f"{what} 이름이 겹쳐요",
+    )
 
 
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

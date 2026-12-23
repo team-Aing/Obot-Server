@@ -162,6 +162,7 @@ async def parse_document(factory: Factory, doc_id: str) -> None:
             return
         path, fmt, rag_id = source_path(doc), doc.format, doc.rag_id
         user_id = await db.scalar(select(Rag.user_id).where(Rag.rag_id == rag_id))
+    log_error = None
     try:
         large = path.stat().st_size > INLINE_MAX_BYTES
         async with LARGE_PARSES if large else contextlib.nullcontext():
@@ -172,20 +173,19 @@ async def parse_document(factory: Factory, doc_id: str) -> None:
         values |= {"fields": fields, "error": None}
     except ParseError as e:
         values = {"status": "error", "error": {"code": e.code, "message": e.message}}
+        log_error = {"code": e.code, "message": e.log_message}
     except Exception:
         log.exception("parsing document %s failed", doc_id)
-        values = {
-            "status": "error",
-            "error": {"code": "INVALID_FILE", "message": "파일을 읽지 못했어요"},
-        }
+        log_error = {"code": "INVALID_FILE", "message": "파일을 읽지 못했어요"}
+        values = {"status": "error", "error": log_error}
     async with factory() as db:
         await db.execute(update(Document).where(Document.doc_id == doc_id).values(**values))
         await db.commit()
         if await db.get(Document, doc_id) is None:  # deleted while parsing: we wrote files again
             storage.remove_doc(rag_id, doc_id)
             return
-    if values["error"]:
-        await _log_rejected(factory, user_id, rag_id, doc.filename, values["error"])
+    if log_error:
+        await _log_rejected(factory, user_id, rag_id, doc.filename, log_error)
 
 
 async def resume_processing(factory: Factory, before: datetime) -> None:

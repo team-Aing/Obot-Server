@@ -12,8 +12,8 @@ from app.auth import require_admin
 from app.db import get_session
 from app.errors import ErrorRes
 from app.models import Bot, Document, Rag, User
-from app.routers.admin import _user_label
-from app.routers.admin_common import ListQuery, admin_router, fetch_page, list_query, matches
+from app.routers.admin import user_label
+from app.routers.admin_common import ListQuery, admin_router, fetch_page, matches
 from app.schemas import UtcDatetime
 
 router = admin_router()
@@ -40,7 +40,7 @@ class ContentsRes(BaseModel):
 @router.get("/contents", response_model=ContentsRes, summary="Bots and RAGs of every user")
 async def list_contents(
     type: Annotated[Literal["all", "bot", "rag"], Query()] = "all",
-    page: ListQuery = Depends(list_query),
+    page: ListQuery = Depends(),
     db: AsyncSession = Depends(get_session),
 ) -> ContentsRes:
     item = union_all(
@@ -74,7 +74,7 @@ async def list_contents(
             item.c.type,
             item.c.id,
             item.c.name,
-            _user_label().label("user"),
+            user_label().label("user"),
             Rag.name.label("rag_name"),
             doc_count.label("document_count"),
             bot_count.label("bot_count"),
@@ -83,7 +83,7 @@ async def list_contents(
         )
         .join(Rag, Rag.rag_id == item.c.rag_id)
         .join(User, User.user_id == item.c.user_id)
-        .where(matches(page.q, item.c.name, User.github_login, User.name))
+        .where(matches(page.q, item.c.name, User.github_login, User.name, Rag.name))
         .order_by(item.c.created_at.desc(), item.c.id)
     )
     if type != "all":
