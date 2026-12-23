@@ -130,7 +130,7 @@ async def test_active_key_works(db, app):
 
 
 # ---------------------------------------------------------------------------
-# record_usage: last_used_at updated in the same transaction
+# record_usage: last_used_at is best effort, after the usage commit
 # ---------------------------------------------------------------------------
 
 
@@ -149,29 +149,32 @@ async def test_record_usage_sets_last_used_at(db):
     assert key.last_used_at is not None
 
 
-async def test_record_usage_last_used_at_in_same_commit(db):
-    """last_used_at and usage tokens must be persisted in the same commit."""
-    from sqlalchemy import func
+async def test_record_usage_survives_a_failed_last_used_at(db, caplog):
+    from sqlalchemy import text
 
     from app.models import UsageRecord
     from app.routers.metered import record_usage
 
     user = await make_user(db, login="meter2")
     rag = await _rag(db, user.user_id)
-    key, _ = await keys.issue_key(db, rag.rag_id, "embed")
+    key, raw = await keys.issue_key(db, rag.rag_id, "embed")
+    await db.execute(
+        text(
+            "CREATE TRIGGER no_key_update BEFORE UPDATE ON api_keys "
+            "BEGIN SELECT RAISE(ABORT, 'refused'); END"
+        )
+    )
     await db.commit()
+    key_id, prefix = key.key_id, key.prefix
 
     await record_usage(db, key, 42)
 
     await db.refresh(key)
-    usage = (
-        await db.execute(
-            select(func.sum(UsageRecord.tokens)).where(UsageRecord.key_id == key.key_id)
-        )
-    ).scalar()
-    # both must be persisted in the same commit
-    assert key.last_used_at is not None
-    assert usage == 42
+    assert key.last_used_at is None
+    usage = (await db.execute(select(UsageRecord).where(UsageRecord.key_id == key_id))).scalar_one()
+    assert (usage.requests, usage.tokens) == (1, 42)
+    assert prefix in caplog.text
+    assert raw not in caplog.text
 
 
 # ---------------------------------------------------------------------------

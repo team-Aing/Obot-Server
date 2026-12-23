@@ -15,7 +15,8 @@ from app.config import get_settings
 from app.db import get_session, make_engine
 from app.documents import service
 from app.main import create_app
-from app.models import ApiKey, FailureLog, Rag
+from app.models import ApiKey, FailureLog, Rag, UsageRecord
+from app.routers.metered import record_usage
 from tests.conftest import make_user, sign_in
 
 MYSQL_URL = os.environ.get("OBOT_TEST_MYSQL_URL", "")
@@ -107,3 +108,23 @@ async def test_failure_log_never_fails_a_parallel_upload(
     async with mysql_maker() as db:
         q = select(func.count()).select_from(FailureLog).where(FailureLog.rag_id == rag_id)
         assert await db.scalar(q) == 10
+
+
+async def test_parallel_usage_on_one_key_never_deadlocks(mysql_client, mysql_maker):
+    rag_id = (await mysql_client.post("/rags", json={"embedding_mode": "obot"})).json()["rag_id"]
+    by_rag = select(ApiKey).where(ApiKey.rag_id == rag_id)
+
+    async def call(tokens: int) -> None:
+        async with mysql_maker() as db:
+            await record_usage(db, (await db.execute(by_rag)).scalar_one(), tokens)
+
+    results = await asyncio.gather(*(call(n) for n in range(1, 151)), return_exceptions=True)
+    failed = [r for r in results if r is not None]
+    assert not failed, f"{len(failed)} of 150 failed, first: {failed[0]!r}"
+    async with mysql_maker() as db:
+        key = (await db.execute(by_rag)).scalar_one()
+        q = select(func.sum(UsageRecord.requests), func.sum(UsageRecord.tokens)).where(
+            UsageRecord.key_id == key.key_id
+        )
+        assert tuple((await db.execute(q)).one()) == (150, sum(range(1, 151)))
+        assert key.last_used_at is not None

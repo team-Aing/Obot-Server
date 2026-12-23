@@ -9,7 +9,7 @@ from typing import Any
 
 from fastapi import Depends, Header, Request
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -86,9 +86,18 @@ def usage_upsert(dialect: str, key_id: str, tokens: int):
 
 
 async def record_usage(db: AsyncSession, key: ApiKey, tokens: int) -> None:
-    await db.execute(usage_upsert(db.bind.dialect.name, key.key_id, tokens))
-    key.last_used_at = utcnow()
+    key_id, prefix = key.key_id, key.prefix  # a rollback below expires `key`
+    await db.execute(usage_upsert(db.bind.dialect.name, key_id, tokens))
+    # commit first: the upsert's foreign key holds a shared lock on the api_keys row, so updating
+    # that row in the same transaction deadlocks parallel requests
     await db.commit()
+    try:
+        async with db.begin():  # its own rollback may fail too, so it sits inside the try
+            await db.execute(
+                update(ApiKey).where(ApiKey.key_id == key_id).values(last_used_at=utcnow())
+            )
+    except Exception as e:  # the answer is ready and metered: never fail it for a timestamp
+        log.warning("last_used_at not stored for key %s: %s", prefix, type(e).__name__)
 
 
 async def read_json[Req: BaseModel](request: Request, model: type[Req], max_body: int) -> Req:
