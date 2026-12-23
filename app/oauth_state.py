@@ -1,4 +1,4 @@
-"""OAuth state management shared by GitHub and DataGSM login flows (spec §4.2).
+"""OAuth state management for the GitHub login flow (spec §4.2).
 
 A random state token is stored hashed before the redirect, then consumed on the
 callback. This prevents CSRF on the OAuth redirect and carries the post-login

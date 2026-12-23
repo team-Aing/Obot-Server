@@ -35,16 +35,6 @@ class Settings:
         default_factory=lambda: os.environ.get("GITHUB_WEBHOOK_SECRET", "")
     )
     github_app_name: str = field(default_factory=lambda: _env("GITHUB_APP_NAME", "obot"))
-    # DataGSM OAuth — §4.2
-    datagsm_client_id: str = field(default_factory=lambda: os.environ.get("DATAGSM_CLIENT_ID", ""))
-    datagsm_client_secret: str = field(
-        default_factory=lambda: os.environ.get("DATAGSM_CLIENT_SECRET", "")
-    )
-    datagsm_auth_url: str = field(default_factory=lambda: os.environ.get("DATAGSM_AUTH_URL", ""))
-    datagsm_token_url: str = field(default_factory=lambda: os.environ.get("DATAGSM_TOKEN_URL", ""))
-    datagsm_userinfo_url: str = field(
-        default_factory=lambda: os.environ.get("DATAGSM_USERINFO_URL", "")
-    )
     # Uploaded files and parsed records live on disk, never in MySQL (§3)
     storage_dir: Path = field(default_factory=lambda: Path(_env("STORAGE_DIR", "storage")))
     max_upload_mb: int = field(default_factory=lambda: int(_env("MAX_UPLOAD_MB", "50")))

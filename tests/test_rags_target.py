@@ -172,8 +172,8 @@ async def test_draft_only(db, user_client, gh):
     assert (await _put(user_client.client, rag.rag_id)).status_code == 400
 
 
-async def test_datagsm_only_user_is_403(db, client, gh):
-    user = User(user_id=new_id("u_"), datagsm_id="dg-7", name="학생")
+async def test_no_github_user_is_403(db, client, gh):
+    user = User(user_id=new_id("u_"), github_id=None, name="학생")
     db.add(user)
     await db.flush()
     signed = await sign_in(db, client, user)
@@ -259,7 +259,7 @@ async def test_checks_run_before_github_is_needed(db, client, user_client):
     other = await sign_in(db, client, await make_user(db, login="mallory"))
     assert (await _put(other.client, rag.rag_id)).status_code == 404
 
-    dg = User(user_id=new_id("u_"), datagsm_id="dg-9", name="학생")
+    dg = User(user_id=new_id("u_"), github_id=None, name="학생")
     db.add(dg)
     await db.flush()
     signed = await sign_in(db, client, dg)

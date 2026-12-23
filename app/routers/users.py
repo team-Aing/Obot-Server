@@ -27,7 +27,6 @@ class MeResponse(BaseModel):
     is_new: bool
     github_login: str | None
     github_connected: bool
-    datagsm_connected: bool
     csrf_token: str
 
 
@@ -44,7 +43,6 @@ async def me(
         is_new=user.is_new,
         github_login=user.github_login,
         github_connected=user.github_id is not None,
-        datagsm_connected=user.datagsm_id is not None,
         csrf_token=sess.csrf_token,
     )
 

@@ -205,12 +205,12 @@ async def test_callback_admin_login_sets_role(app, db: AsyncSession, monkeypatch
     assert user is not None and user.role == "admin"
 
 
-async def test_callback_link_mode_adds_github_identity(app, db: AsyncSession):
-    """Signed-in DataGSM user links GitHub identity (AC5 identity-link flow)."""
+async def test_callback_link_mode_updates_github_identity(app, db: AsyncSession):
+    """Already-signed-in user re-links GitHub (AC5 identity-link flow)."""
     from app.routers.auth import get_github_http
 
     app.dependency_overrides[get_github_http] = _gh_dep(github_id=55555, login="new_gh")
-    existing = User(user_id=new_id("u_"), datagsm_id="dgsm_abc", name="DG User")
+    existing = User(user_id=new_id("u_"), github_id=11111, github_login="old_gh", name="Old User")
     db.add(existing)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
@@ -230,7 +230,7 @@ async def test_callback_duplicate_link_is_409(app, db: AsyncSession):
 
     app.dependency_overrides[get_github_http] = _gh_dep(github_id=12345, login="gh_user")
     user_a = User(user_id=new_id("u_"), github_id=12345, github_login="gh_user", name="A")
-    user_b = User(user_id=new_id("u_"), datagsm_id="dgsm_b", name="B")
+    user_b = User(user_id=new_id("u_"), github_id=99999, github_login="user_b", name="B")
     db.add_all([user_a, user_b])
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
@@ -294,7 +294,6 @@ async def test_me_returns_expected_fields(user_client):
         "is_new",
         "github_login",
         "github_connected",
-        "datagsm_connected",
         "csrf_token",
     ):
         assert field_name in body, f"missing field: {field_name}"
@@ -304,21 +303,6 @@ async def test_me_github_connected_true_for_github_user(user_client):
     r = await user_client.client.get("/users/me")
     body = r.json()
     assert body["github_connected"] is True
-    assert body["datagsm_connected"] is False
-
-
-async def test_me_github_connected_false_for_datagsm_user(app, db: AsyncSession):
-    dg_user = User(user_id=new_id("u_"), datagsm_id="dgsm_xyz", name="DG User")
-    db.add(dg_user)
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
-    ) as c:
-        si = await sign_in(db, c, dg_user)
-        r = await si.client.get("/users/me")
-    assert r.status_code == 200
-    body = r.json()
-    assert body["github_connected"] is False
-    assert body["datagsm_connected"] is True
 
 
 class _BrokenGitHub(httpx.AsyncBaseTransport):
