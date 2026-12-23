@@ -112,7 +112,7 @@ Core principles:
 - **CSRF:** every state-changing request (POST/PUT/PATCH/DELETE) must carry the header `X-OBot-CSRF` matching a token returned by `GET /users/me` (double-submit). Webhook, embedding, and LLM endpoints are exempt (they use signatures/keys), and so is `POST /guide/chat` (public, changes no state).
 - **First login:** create the account, set `is_new=true`, redirect to `/welcome`. Returning users → `/`.
 - **Account identities:** one OBot account holds a GitHub identity.
-  - Calling the GitHub login endpoint **while signed in** links the identity to the current account instead of creating a new session.
+  - Calling the GitHub login endpoint **while signed in** links the identity to the current account instead of creating a new session (except from a suspended session, F-20).
   - Linking an identity that already belongs to another OBot account → `409 CONFLICT`. Accounts are never auto-merged.
 - **Suspension (F-20):** every request of a suspended user that needs a signed-in user returns `403 ACCOUNT_SUSPENDED` with the reason in `message`. Login still works and sessions stay, so the web UI can show the reason and lifting the suspension restores access at once.
 
@@ -206,7 +206,7 @@ Static content served by the web client. Server: no work beyond auth endpoints.
 - AC2: Callback with invalid/missing `state` or `code` → 400, no session.
 - AC3: First login creates a User with `is_new=true` and redirects to `/welcome`; returning user redirects to `/` and `is_new` becomes `false`.
 - AC4: Logout deletes the session (204). RAGs and bots remain.
-- AC5: Login while signed in links the identity to the current account and redirects back (`/` or the `next` URL). Identity already linked elsewhere → 409, nothing changes.
+- AC5: Login while signed in links the identity to the current account (except from a suspended session, F-20) and redirects back (`/` or the `next` URL). Identity already linked elsewhere → 409, nothing changes.
 
 ### F-03 Main & welcome ✅ (stats ⏳)
 - Top menu: Home · My Data (RAGs) · Bots · Settings.

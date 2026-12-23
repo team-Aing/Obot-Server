@@ -311,6 +311,20 @@ async def test_login_from_a_suspended_session_follows_the_github_account(
     assert user.suspended_at is not None
 
 
+async def test_login_while_signed_in_still_links(gh_client, db: AsyncSession):
+    """F-02: only a suspended session starts a plain login."""
+    user = await make_user(db)
+    gh_client.base_url = "https://test"  # the login cookie is Secure
+    await sign_in(db, gh_client, user)
+    r = await gh_client.get("/auth/github/login", follow_redirects=False)
+    query = parse_qs(urlsplit(r.headers["location"]).query)
+    assert "prompt" not in query
+    url = f"/auth/github/callback?code=abc&state={query['state'][0]}"
+    assert (await gh_client.get(url, follow_redirects=False)).status_code == 302
+    await db.refresh(user)
+    assert user.github_id == 12345
+
+
 # ── Logout ─────────────────────────────────────────────────────────────────────
 
 
