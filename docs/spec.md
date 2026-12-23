@@ -680,8 +680,9 @@ A duplicate name gets a free suffix; the response has the name that was saved (F
 **`GET /admin/users?status=all|active|suspended`**
 ```json
 {"items":[{"user_id":"u_1a2b","login":"lkw-k","name":"이건우","avatar_url":null,"role":"user","bot_count":2,"rag_count":1,
-  "created_at":"...","suspended_at":null,"suspended_reason":null}],"total":1}
+  "created_at":"...","suspended_at":null,"suspended_reason":null,"github_url":"https://github.com/lkw-k"}],"total":1}
 ```
+`github_url` is `"https://github.com/{login}"` when `login` is set, `null` otherwise.
 
 **`POST /admin/users/{user_id}/suspend`** `{"reason":"..."}` → `204`. Suspending an already suspended user → 409. **`POST /admin/users/{user_id}/unsuspend`** → `204`; not suspended → 409.
 
