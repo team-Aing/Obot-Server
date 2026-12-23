@@ -327,7 +327,8 @@ Admin only, non-admin → 403. The F-16 dashboard stays as it is; these are adde
 - **Keys:** list and search every OBot key by prefix, user or RAG name, with its last use. Only the prefix is ever returned. Force revoke needs a reason, takes effect at once and cannot be undone; the user can issue a new key (F-10). Already revoked → 409.
 - **Bots and RAGs:** list, search, delete. Deleting a user's last bot of a RAG deletes the RAG too (F-13); deleting a RAG deletes its bots, documents, keys and stored files, also when it was shipped. While a PR job is building from the RAG → 409. Code already merged into the user's repo stays there.
 - **Failure log:** rejected uploads and parse errors (`upload`), embedding server failures during a PR job (`embedding`), and every other PR job failure (`pull_request`).
-  - Stores only the error `code` and the message the user saw: never a key, a token, document content or internal error text.
+  - Stores only the error `code` and the message the user saw: never a key, a token, document content or internal error text. When that message quotes the file (duplicate column or field names, which are data when a CSV has no header), the log keeps it without the quoted part.
+  - Not logged: a request cut off by the route's body size or file count limit before the upload code runs (`PUT` over `MAX_UPLOAD_MB` + 1 MB, `POST` over 20 files), and a request that ends in 404 or 409.
   - Writing it never changes the outcome of the request or job that failed. Rows are deleted after 90 days.
   - Failures from before this feature are not back-filled.
 - **Admin action log:** every suspend, unsuspend, revoke and delete is recorded in the same transaction as the action. Never edited or deleted. No screen yet (later).
@@ -673,7 +674,7 @@ A duplicate name gets a free suffix; the response has the name that was saved (F
  "bots":[{"name":"쇼핑 도우미","user":"lkw-k","rag_name":"상품 안내","created_at":"..."}]}
 ```
 
-**Admin lists (F-20):** all take `?q` (search, optional), `?limit` (default 50, 1–100) and `?offset` (default 0), newest first, and return `{"items": [...], "total": n}` where `total` counts every match. `user` is the GitHub login, or the name when no login is set. An unknown filter value → 400.
+**Admin lists (F-20):** all take `?q` (search, optional), `?limit` (default 50, 1–100) and `?offset` (default 0), newest first, and return `{"items": [...], "total": n}` where `total` counts every match. `q` searches the user's login and name, plus: bot and RAG name (contents), prefix and RAG name (keys), target, code and message (failures). `user` is the GitHub login, or the name when no login is set. An unknown filter value → 400.
 
 **`GET /admin/users?status=all|active|suspended`**
 ```json
@@ -1048,7 +1049,7 @@ Two backend developers work in parallel. Endpoint ownership follows the Notion A
 | `env_text` builder rules (§9.3) | Task 1 → Task 2 | Summary endpoint |
 | `GitHubPort` (`app/github_port.py`): `get_repo`, `branch_exists`, `find_fastapi_app`, `list_dir`; contract in its docstring | Task 2 implements → Task 1 uses | `PUT /rags/{id}/target`, PR job |
 | `app.slugs.slugify` (RR romanization) and `keys.lock_rag` | Task 1 → Task 2 | `PATCH /rags/{id}` `suggested_branch` must use `slugify`; every write to a RAG's documents/bots/target/keys takes `lock_rag` first |
-| `app/moderation.py` (F-20): `suspend_user(db, admin, user_id, reason)`, `unsuspend_user(db, admin, user_id)`, `revoke_key(db, admin, key_id, reason)`, `admin_delete_bot(db, admin, bot_id)`, `admin_delete_rag(db, admin, rag_id)` — each commits the change and its `AdminAction` together; `log_failure(factory, user_id, kind, target, code, message, rag_id=None)` — own session, never raises | Task 2 → Task 1 | `/admin/*` management endpoints, upload and PR job failure paths. **Merge first** |
+| `app/moderation.py` (F-20): `suspend_user(db, admin, user_id, reason)`, `unsuspend_user(db, admin, user_id)`, `revoke_key(db, admin, key_id, reason)`, `admin_delete_bot(db, admin, bot_id)`, `admin_delete_rag(db, admin, rag_id)` — each commits the change and its `AdminAction` together; `log_failure(factory, user_id, kind, target, code, message, rag_id=None)` — own session, never raises; it locks the RAG row, then the user row (`FOR SHARE`) before the insert, the order uploads use, or the foreign key checks can deadlock with a parallel upload and fail it. Import `app.documents.service` and `app.pipeline.job` only inside functions: both import this module | Task 2 → Task 1 | `/admin/*` management endpoints, upload and PR job failure paths. **Merge first** |
 
 ### Order
 
