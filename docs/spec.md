@@ -964,7 +964,7 @@ Two backend developers work in parallel. Endpoint ownership follows the Notion A
 | Keys (read) | Key copy, usage (#22, #24) |
 | Bots (CRUD) | Save, list, detail, delete (#26–28, #30) |
 | Later | Dashboard, settings, account deletion (#5, #34–37) |
-| Deploy | Dockerfile, compose (API + MySQL + Redis + model servers), server `.env` (F-17) |
+| Deploy | Dockerfile, compose (API + web + MySQL + proxy), auto deploy, server `.env` (F-17) |
 
 ### Handoffs between tasks
 
@@ -1127,7 +1127,7 @@ Every merge to `main` deploys automatically (no manual approval, no staging). **
 
 - `deploy/obot-server-deploy.timer` runs `scripts/auto-deploy.sh` every 2 minutes. It does nothing unless `origin/main` has a new commit whose CI run (push event) concluded `success`.
 - It fast-forwards the server checkout to that commit, builds the `api` image on the server, runs `docker compose up -d` (`migrate` first), recreates the proxy when `deploy/nginx.conf.template` changed, and polls `/api/v1/health`.
-- A failed build leaves the running version. An unhealthy deploy goes back to the previous image (`obot-server:rollback-auto`) without a down-migration, so migrations must be backward compatible with the previous release. A failed commit is not retried until the next commit or `auto-deploy.sh --force`.
+- A failed build leaves the running version. An unhealthy deploy goes back to the previous image (`obot-server:rollback-auto`), checkout, compose file and proxy config, without a down-migration, so migrations must be backward compatible with the previous release. A failed commit is not retried until the next commit or `auto-deploy.sh --force`.
 - It waits while the server has less than `MIN_FREE_MB` (default 700) of free memory, so a build does not get a model server killed.
 - The web client deploys separately, from Obot-client's own timer. The two auto deploys and the manual `scripts/deploy.sh` share one lock file (`~/obot/.auto-deploy-web.lock`), so they never overlap.
 - A bad merge that passes the health check is fixed by a revert PR, never by pushing to `main`.

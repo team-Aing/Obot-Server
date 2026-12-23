@@ -16,6 +16,8 @@ FAKE_DOCKER = """#!/bin/bash
 echo "docker $*" >> "$CALLS"
 case "$*" in
   "compose config"*) echo '{"services":{"proxy":{"environment":{"OBOT_HTTP_PORT":"80"}}}}' ;;
+  "compose ps -aq api") echo cid ;;
+  "inspect"*cid) echo running-image ;;
   "compose build"*) exit "${BUILD_RC:-0}" ;;
 esac
 """
@@ -104,22 +106,32 @@ def test_waits_when_memory_is_low(server):
 
 
 def test_failed_build_leaves_the_running_version(server):
-    _, run = server
+    clone, run = server
     code, calls = run(BUILD_RC="1")
     assert code == 1
     assert "compose up" not in calls
+    assert behind(clone)
+    assert run() == (0, "")  # not retried
+    assert "--force-recreate proxy" in run("--force")[1]  # the template change is not lost
 
 
 def test_unhealthy_deploy_goes_back_without_migrating_and_is_not_retried(server):
-    _, run = server
+    clone, run = server
     code, calls = run(HEALTH_RC="22")
     assert code == 1
-    assert calls.splitlines()[-2:] == [
-        "docker tag obot-server:rollback-auto obot-server:latest",
-        "docker compose up -d --no-deps api",
-    ]
+    assert "docker tag running-image obot-server:rollback-auto" in calls
+    rollback = calls[calls.index("docker tag obot-server:rollback-auto obot-server:latest") :]
+    assert "compose up -d --no-deps api web" in rollback
+    assert "compose up -d --no-deps --force-recreate proxy" in rollback
+    assert not (clone / "deploy" / "nginx.conf.template").exists()  # the bad config is gone
     assert run() == (0, "")
     assert "compose build api" in run("--force")[1]
+
+
+def test_refuses_local_commits_on_the_server(server):
+    clone, run = server
+    git(clone, "commit", "-q", "--allow-empty", "-m", "local")
+    assert run() == (1, "")
 
 
 def test_does_nothing_while_another_deploy_holds_the_lock(server):

@@ -29,9 +29,14 @@ healthy() {
         | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["proxy"]["environment"]["OBOT_HTTP_PORT"])')" || return 1
     for _ in $(seq 1 30); do
         curl -fsS -m 10 -o /dev/null "http://127.0.0.1:${port}/api/v1/health" && return 0
-        sleep "${HEALTH_INTERVAL:-5}"
+        sleep 5
     done
     return 1
+}
+
+give_up() {  # $1 = commit deployed before, $2 = failed commit: leave the checkout on what runs
+    echo "$2" > .git/auto-deploy-failed
+    git reset -q --keep "$1"
 }
 
 start() {  # $1 = commit deployed before; migrate runs first, web keeps its current image
@@ -53,24 +58,36 @@ main() {  # the whole body is read before `git merge` can rewrite this file
     local before sha free old
     before="$(git rev-parse HEAD)"
     sha="$(git rev-parse origin/main)"
-    [ "$before" != "$sha" ] || [ "${1:-}" = --force ] || exit 0
+    if [ "${1:-}" != --force ]; then
+        [ "$before" != "$sha" ] || exit 0
+        [ "$(cat .git/auto-deploy-failed 2>/dev/null)" != "$sha" ] || exit 0
+    fi
+    git merge-base --is-ancestor HEAD "$sha" || { echo "main has local commits, not deploying"; exit 1; }
     ci_passed "$sha" || { echo "${sha:0:7}: waiting for CI to pass"; exit 0; }
     free="$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)"
     [ "$free" -ge "$MIN_FREE_MB" ] || { echo "${sha:0:7}: only ${free} MB free, waiting"; exit 0; }
 
     echo "${sha:0:7}: deploying"
     old="$(docker image inspect -f '{{.Id}}' obot-server:rollback-auto 2>/dev/null || true)"
-    docker tag obot-server:latest obot-server:rollback-auto
+    # the image that runs now; `latest` may be a build that never started
+    docker tag "$(docker inspect -f '{{.Image}}' "$(docker compose ps -aq api)")" obot-server:rollback-auto
     git merge -q --ff-only "$sha"
-    docker compose build api || { echo "${sha:0:7}: build failed, the running version stays"; exit 1; }
+    if ! docker compose build api; then
+        echo "${sha:0:7}: build failed, the running version stays"
+        give_up "$before" "$sha"
+        exit 1
+    fi
 
     if ! start "$before"; then
-        echo "${sha:0:7}: unhealthy, going back to the previous image"
+        echo "${sha:0:7}: unhealthy, going back to ${before:0:7}"
         docker compose ps || true
         docker compose logs --tail 50 migrate api proxy || true
+        give_up "$before" "$sha"  # also restores docker-compose.yml and the nginx template
         docker tag obot-server:rollback-auto obot-server:latest
         # --no-deps: the old image does not know the new migration, so its migrate step would fail
-        docker compose up -d --no-deps api
+        docker compose up -d --no-deps api web
+        docker compose up -d --no-deps --force-recreate proxy
+        if healthy; then echo "${before:0:7}: running again"; else echo "${before:0:7}: still unhealthy"; fi
         exit 1
     fi
 

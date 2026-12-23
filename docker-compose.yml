@@ -6,7 +6,7 @@
 name: obot
 
 x-api: &api
-  image: obot-server:${OBOT_SERVER_TAG:-latest}
+  image: obot-server:latest  # scripts/auto-deploy.sh retags this name to roll back
   build: .
   env_file: .env
   network_mode: host
