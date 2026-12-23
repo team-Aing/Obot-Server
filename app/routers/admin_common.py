@@ -33,7 +33,7 @@ class ListQuery(BaseModel):
 def list_query(
     q: Annotated[str, Query(max_length=255)] = "",
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
 ) -> ListQuery:
     return ListQuery(q=q.strip(), limit=limit, offset=offset)
 
